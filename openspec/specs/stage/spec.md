@@ -146,15 +146,20 @@ to change the Stage, a client's zoom MUST stay its own.
 
 ### Requirement: fitting a diagram
 
-A diagram MUST have a labeled control that draws all of it as large as fits its pane, in its middle. It
-MUST stay so while the pane is resized or the diagram is redrawn, until the user moves it or anyone
-zooms. A fit MUST stay in that window and change no shared scale. The user's zoom from there MUST be the
+A diagram MUST have a labeled control that draws all of it as large as fits what captions leave free of
+its pane at that moment. It MUST be fitted again when the pane changes its size, and keep its scale when
+captions appear, change, move or go, until the user moves it or anyone zooms. A fit MUST stay in that window and change no shared scale. The user's zoom from there MUST be the
 scale of the pane.
 
 #### Scenario: a fitted diagram in a pane that shrinks
 
 - **WHEN** the user fits a tall diagram and then drags the divider of its pane
 - **THEN** all of the diagram stays in view, in the middle of the pane
+
+#### Scenario: captions change over a fitted diagram
+
+- **WHEN** the user fits a diagram and then makes the captions larger, moves them or turns them off
+- **THEN** the diagram keeps its size, and only pressing the control again fits it to the new room
 
 ### Requirement: panning a diagram
 
@@ -187,8 +192,7 @@ are in view, or while the user is panning. When the diagram changes too, both MU
 ### Requirement: a diagram above a call's captions
 
 A diagram MUST be drawn in the middle of the height that captions and a call's controls leave free, at
-its own scale. One that fits there MUST be shown whole and MUST NOT move from step to step. A fitted one
-MUST fit there. A highlight in view MUST stay in view when captions appear or grow.
+its own scale. One that fits there MUST be shown whole and MUST NOT move from step to step. A highlight in view MUST stay in view when captions appear or grow.
 
 #### Scenario: the last node of a diagram that fits
 

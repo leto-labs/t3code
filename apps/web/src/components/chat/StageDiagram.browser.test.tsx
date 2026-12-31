@@ -435,6 +435,44 @@ it("shows a diagram whole above a call's captions, and moves a taller one no fur
   await vi.waitFor(() => expect(box("H").bottom).toBeCloseTo(view.clientHeight - 300 - 16, -0.5));
 });
 
+it("keeps the size of a fitted diagram as captions change, until its pane does", async () => {
+  const shown = (room: number, height = 700, node = "A") => (
+    <div data-preview-panel-mode="inline" style={{ ["--captions-room" as string]: `${room}px` }}>
+      {room > 0 ? <span data-live-voice-captions-at-end /> : null}
+      <div data-stage-last-row>{pane({ source: ROWS, height, highlightNodes: [node] })}</div>
+    </div>
+  );
+  await using screen = await render(shown(100));
+  await vi.waitFor(() => expect(screen.container.querySelector("svg.pele")).not.toBeNull());
+  const view = viewOf(screen.container);
+  const drawing = () => {
+    settle(screen.container);
+    return screen.container.querySelector("svg.pele")!.getBoundingClientRect();
+  };
+  await screen.getByRole("button", { name: "Fit diagram" }).click();
+  const { height } = drawing();
+  expect(height).toBeLessThan(view.clientHeight - 100);
+  // Larger, with a step to a node that is now below them, moved away, and off.
+  await screen.rerender(shown(300));
+  await screen.rerender(shown(300, 700, "H"));
+  await vi.waitFor(() => {
+    settle(screen.container);
+    const { bottom } = nodeBox(screen.container, "H");
+    expect(bottom).toBeLessThanOrEqual(view.getBoundingClientRect().bottom - 300);
+  });
+  expect(drawing().height).toBeCloseTo(height, 0);
+  await screen.rerender(shown(0));
+  // It is in the middle of the whole pane then.
+  await vi.waitFor(() =>
+    expect(middleOf(drawing()).y).toBeCloseTo(middleOf(view.getBoundingClientRect()).y, -0.5),
+  );
+  expect(drawing().height).toBeCloseTo(height, 0);
+
+  await screen.rerender(shown(0, 500));
+  await vi.waitFor(() => expect(drawing().height).toBeLessThan(500));
+  expect(drawing().height).toBeGreaterThan(400);
+});
+
 it("fits all of a diagram until the user moves it, and moves one that fits", async () => {
   const onScale = vi.fn();
   const shown = (size: { height: number; width: number }, scale = 1) =>

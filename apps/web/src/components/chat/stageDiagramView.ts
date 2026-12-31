@@ -47,8 +47,11 @@ export function connectStageDiagram(
   let scale = initialScale;
   /** Of the pane, which a gesture leaves behind until it ends. */
   let shared = initialScale;
-  /** Whether it follows the size of the pane, which it does from a fit until it is moved or zoomed. */
-  let fits = false;
+  /**
+   * The free height it was fitted into, until it is moved or zoomed. It follows the size of the pane,
+   * and not the captions, which come and go.
+   */
+  let fitHeight: number | null = null;
   /** Added around a drawing that was dragged further than it scrolls. */
   let room = { left: 0, top: 0, right: 0, bottom: 0 };
   /** Offsets count from where the drawing starts to scroll without room around it. */
@@ -102,7 +105,7 @@ export function connectStageDiagram(
     view.scrollTo({ left: scrollLeft - left, top: scrollTop - top, behavior: "instant" });
   };
   /** Sizes the drawing for all of it to be in view, which its margins then center. */
-  const fit = () => {
+  const fit = (room: number) => {
     const svg = drawing();
     const column = canvas.firstElementChild;
     if (!svg?.getClientRects().length || !column) return;
@@ -111,15 +114,15 @@ export function connectStageDiagram(
     const { paddingTop, paddingBottom } = win.getComputedStyle(view);
     // As it is laid out, also in the middle of a glide.
     const { width, height } = win.getComputedStyle(svg);
-    const free = freeHeight() - px(paddingTop) - px(paddingBottom) - 2 * FIT_MARGIN_PX;
+    const free = room - px(paddingTop) - px(paddingBottom) - 2 * FIT_MARGIN_PX;
     const grown = Math.min(column.getBoundingClientRect().width / px(width), free / px(height));
     if (grown <= 0) return;
     setScale(Math.min(STAGE_SCALE.max, scale * grown));
-    fits = true;
+    fitHeight = room;
     onFitScale(scale);
   };
   const endFit = () => {
-    fits = false;
+    fitHeight = null;
     onFitScale(null);
   };
 
@@ -220,7 +223,7 @@ export function connectStageDiagram(
     if (toPercent(scale) === toPercent(from)) {
       // It has changed nothing, so it says nothing.
       zoomAt(from, point, held);
-      if (fits) fit();
+      if (fitHeight !== null) fit(fitHeight);
       return;
     }
     // One that was fitted below the smallest scale has to come up to it, for the others in the pane.
@@ -329,7 +332,7 @@ export function connectStageDiagram(
       dragged = true;
       view.setPointerCapture(event.pointerId);
       view.setAttribute("data-panning", "");
-      fits = false;
+      fitHeight = null;
     }
     const { offset, end, from, to } = drag;
     const left = Math.min(to.x, Math.max(from.x, offset.x - x));
@@ -356,15 +359,17 @@ export function connectStageDiagram(
     pinch !== null ||
     wheel !== null ||
     win.performance.now() - pannedAt < PAN_END_MS;
-  let width = view.clientWidth;
+  let pane = { width: view.clientWidth, height: view.clientHeight };
   // What comes to lie over the end of the pane changes the size of nothing else in it.
   const unobserve = observeResize([view, canvas.nextElementSibling!], () => {
-    if (freeHeight() === height && view.clientWidth === width) return;
-    width = view.clientWidth;
-    // It cannot scroll, so a wheel that turns over it holds nothing.
-    if (fits && !pinch && !wheel) {
-      height = freeHeight();
-      fit();
+    const isResized = view.clientWidth !== pane.width || view.clientHeight !== pane.height;
+    if (freeHeight() === height && !isResized) return;
+    pane = { width: view.clientWidth, height: view.clientHeight };
+    if (fitHeight !== null && isResized) fitHeight = freeHeight();
+    // One that fits has nothing to scroll, so a wheel that turns over it holds nothing.
+    if (fitHeight !== null && isResized && !pinch && !wheel) {
+      height = fitHeight;
+      fit(fitHeight);
     } else if (isHeld()) height = freeHeight();
     else if (freeHeight() !== height) keepingHighlight(showWhole);
   });
@@ -398,7 +403,7 @@ export function connectStageDiagram(
       setScale(scale);
       if (scroll) view.scrollTo({ ...scroll, behavior: "instant" });
       if (pinch || wheel) return;
-      if (fits) fit();
+      if (fitHeight !== null) fit(fitHeight);
       else if (!isSameSource && !isHeld()) {
         clearRoom();
         showWhole();
@@ -406,7 +411,7 @@ export function connectStageDiagram(
     },
     fit() {
       dropGesture();
-      play(fit);
+      play(() => fit(freeHeight()));
     },
     play,
     revealing,

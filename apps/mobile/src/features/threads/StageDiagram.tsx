@@ -64,14 +64,17 @@ interface StageDiagramProps {
  */
 export function StageDiagram(props: StageDiagramProps) {
   const { scale, onScale } = props;
-  /** The scale that fits this device, from when all of it is fitted into the pane until it is zoomed. */
-  const [fit, setFit] = useState<number | null>(null);
+  /**
+   * The scale that fits this device, from when all of it is fitted into the pane until it is zoomed.
+   * It keeps to what was covered then, or when the pane last changed its size, as captions come and go.
+   */
+  const [fit, setFit] = useState<{ readonly scale: number; readonly covered: number } | null>(null);
   const [shared, setShared] = useState(scale);
   if (shared !== scale) {
     setShared(scale);
     setFit(null);
   }
-  const shown = fit ?? scale;
+  const shown = fit?.scale ?? scale;
   return (
     <View className="min-h-0 flex-1">
       <DiagramZoom
@@ -81,7 +84,7 @@ export function StageDiagram(props: StageDiagramProps) {
           setFit(null);
           if (next !== scale) onScale(next);
         }}
-        onFit={() => setFit(shown)}
+        onFit={() => setFit({ scale: shown, covered: props.coveredBottom })}
       />
       <View className="min-h-0 flex-1">
         <Suspense
@@ -94,10 +97,14 @@ export function StageDiagram(props: StageDiagramProps) {
           <DrawnDiagram
             {...props}
             scale={shown}
-            onFitted={
-              fit === null
-                ? undefined
-                : (fitted) => setFit((previous) => (previous === null ? null : fitted))
+            fitCovered={fit?.covered ?? null}
+            onFitted={(fitted) =>
+              setFit((previous) =>
+                previous && previous.scale !== fitted ? { ...previous, scale: fitted } : previous,
+              )
+            }
+            onResize={() =>
+              setFit((previous) => previous && { ...previous, covered: props.coveredBottom })
             }
           />
         </Suspense>
@@ -161,10 +168,15 @@ function DrawnDiagram({
   item,
   scale,
   coveredBottom,
+  fitCovered,
   onFitted,
+  onResize,
 }: StageDiagramProps & {
-  /** Draws all of it into the pane instead of at `scale`, and is told what scale that is. */
-  readonly onFitted: ((scale: number) => void) | undefined;
+  /** Draws all of it into what this leaves of the pane instead of at `scale`. */
+  readonly fitCovered: number | null;
+  /** Is told what scale that is. */
+  readonly onFitted: (scale: number) => void;
+  readonly onResize: () => void;
 }) {
   const gt = useGT();
   const theme = useUniwindTheme();
@@ -187,20 +199,21 @@ function DrawnDiagram({
     diagram.status === "ready"
       ? Math.min(diagram.width, Math.max(windowWidth - 2 * PADDING, diagram.width * SMALLEST_SCALE))
       : 0;
-  const freeHeight = pane ? Math.max(pane.height / 2, pane.height - coveredBottom) : 0;
+  const freeOf = (covered: number) => (pane ? Math.max(pane.height / 2, pane.height - covered) : 0);
+  const freeHeight = freeOf(coveredBottom);
   const fitScale =
-    onFitted && pane && diagram.status === "ready"
+    fitCovered !== null && pane && diagram.status === "ready"
       ? Math.min(
           STAGE_SCALE.max,
           (pane.width - 2 * PADDING) / fitted,
-          ((freeHeight - 2 * PADDING) * diagram.width) / diagram.height / fitted,
+          ((freeOf(fitCovered) - 2 * PADDING) * diagram.width) / diagram.height / fitted,
         )
       : null;
   const width = fitted * (fitScale ?? scale);
   const height = diagram.status === "ready" ? (width * diagram.height) / diagram.width : 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the scale that fits comes from the measured pane, and the controls above it show it
   useLayoutEffect(() => {
-    if (fitScale !== null) onFitted?.(fitScale);
+    if (fitScale !== null) onFitted(fitScale);
   }, [fitScale, onFitted]);
   const drawnSvg = diagram.status === "ready" ? diagram.svg : null;
   const accent = theme["--color-warning-foreground"];
@@ -317,13 +330,11 @@ function DrawnDiagram({
         paddingBottom: coveredBottom,
       }}
       scrollEventThrottle={16}
-      onLayout={({ nativeEvent: { layout } }) =>
-        setPane((previous) =>
-          previous?.width === layout.width && previous.height === layout.height
-            ? previous
-            : { width: layout.width, height: layout.height },
-        )
-      }
+      onLayout={({ nativeEvent: { layout } }) => {
+        if (pane?.width === layout.width && pane.height === layout.height) return;
+        setPane({ width: layout.width, height: layout.height });
+        onResize();
+      }}
       onContentSizeChange={() => {
         const { y } = pending.current;
         if (y === undefined) return;
