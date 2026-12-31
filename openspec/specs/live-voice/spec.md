@@ -370,15 +370,15 @@ empty Send MUST NOT turn into Call.
 ### Requirement: call controls
 
 During a call, web and desktop MUST have one pill with the call's state and all of its controls, and the
-composer MUST have none. A held call MUST have one On hold button that resumes it. Handoffs MUST appear only as
-the call's state and as the thread's own turns. The level MUST redraw only when a sample changes it. The
-Android app has a dock instead, see below.
+composer MUST have none. It MUST NOT offer to hold the call, which only another call does. A held call MUST have
+one On hold button that resumes it. Handoffs MUST appear only as the call's state and as the thread's own turns.
+The level MUST redraw only when a sample changes it. The Android app has a dock instead, see below.
 
 #### Scenario: a call is held
 
-- **WHEN** the user holds a call
-- **THEN** On hold, in the place of the state, resumes the call
-- **AND** there is no separate Resume button
+- **WHEN** the user starts a second call, which holds the first one
+- **THEN** On hold is in the place of the first call's state, looks like Muted beside it, and resumes that call
+- **AND** there is no separate Resume button, and nothing else in the pill has moved
 
 #### Scenario: a handoff runs
 
@@ -448,7 +448,7 @@ listening. A screen reader MUST NOT read the changes out over the call.
 
 #### Scenario: a call is held after an interruption
 
-- **WHEN** the user interrupts a Codex Live reply that never gets its last words, holds the call and resumes it
+- **WHEN** the user interrupts a Codex Live reply that never gets its last words, and the call is held and resumed
 - **THEN** the call shows that it speaks only once something plays again
 
 ### Requirement: the microphone and the agent at a glance
@@ -550,10 +550,10 @@ room for a thumb between the two. Outside a call it keeps its usual look.
 - **WHEN** a turn starts during a call and Stop takes the place of Send
 - **THEN** Stop is neutral, and End is the only red button
 
-#### Scenario: a finger lands beside Hold
+#### Scenario: a finger lands beside End
 
-- **WHEN** the user of a touch screen taps the edge of Hold, or just beside it
-- **THEN** the call is held, and End takes no tap within 22 px of the middle of Hold
+- **WHEN** the user of a touch screen taps the edge of the button before End, or just beside it
+- **THEN** that button takes the tap, and End takes none within 22 px of its middle
 
 ### Requirement: server-owned sessions
 
@@ -1030,7 +1030,7 @@ step being said, rather than stopping.
 
 #### Scenario: a call is held in the middle of a reply
 
-- **WHEN** the user holds a streaming call while it talks and resumes it later
+- **WHEN** a streaming call is held while it talks, and the user resumes it later
 - **THEN** the reply goes on from the word it stopped at
 - **AND** the server has heard only silence in between
 
@@ -1049,7 +1049,7 @@ to see, and not only by color.
 
 #### Scenario: a muted call is held
 
-- **WHEN** the user holds a call whose microphone is muted, and resumes it
+- **WHEN** a call whose microphone is muted is held, and the user resumes it
 - **THEN** the call can be heard again, and the microphone is still muted
 
 #### Scenario: the user turns the microphone back on
@@ -1317,7 +1317,7 @@ all of its height. Files, diffs and diagrams MUST be able to come out from under
 #### Scenario: maximizing the Stage during a call
 
 - **WHEN** the user maximizes the Stage during an active call
-- **THEN** the call's state and the Hold and End controls remain reachable
+- **THEN** the call's state, Mute and End remain reachable
 - **AND** the panes reach the lower edge of the window
 
 #### Scenario: the end of what is on the Stage
@@ -1352,7 +1352,7 @@ size, offered and disabled as in the composer. A terminal or browser that is not
 ### Requirement: call controls in a narrow window
 
 Where a sheet covers the chat, the pill MUST be in that sheet, whatever the layout. Where not all buttons
-fit, the microphone, the state, Hold and End MUST stay, and the others MUST be in a menu of the pill.
+fit, the microphone, the state, Mute replies and End MUST stay, and the others MUST be in a menu of the pill.
 
 #### Scenario: a call on a phone
 

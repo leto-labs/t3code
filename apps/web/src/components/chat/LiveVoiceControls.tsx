@@ -35,7 +35,7 @@ import {
 import { tickTextContent } from "~/lib/tickTextContent";
 import { cn } from "~/lib/utils";
 import { Button, type ButtonSize, type ButtonVariant } from "../ui/button";
-import { Menu, MenuCheckboxItem, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { LiveVoiceCaptionsButton, LiveVoiceCaptionsSubmenu } from "./LiveVoiceCaptions";
@@ -170,21 +170,22 @@ export interface LiveVoicePillToggle {
 function MicrophoneButton({ target, call }: CallProps) {
   const gt = useGT();
   const isMuted = call.microphoneMuted;
-  const isHeld = call.state === "held";
   return (
     <VoiceButton
       label={gt`Mute microphone`}
-      hint={gt`The call goes on without hearing you, also after a hold.`}
+      hint={gt`The call goes on without hearing you.`}
       pressed={isMuted}
-      size={isHeld ? "icon-xs" : "xs"}
-      className={isHeld ? undefined : "min-w-0 flex-1"}
+      size="xs"
+      className="min-w-8 flex-1"
       onClick={() => liveVoiceCalls.setMicrophoneMuted(target, !isMuted)}
     >
       {isMuted ? <MicOffIcon className="text-destructive-foreground" /> : <MicIcon />}
-      {isHeld ? null : isMuted ? (
+      {isMuted ? (
         <span className="truncate text-destructive-foreground">
           {gt({ context: "microphone state" })`Muted`}
         </span>
+      ) : call.state === "held" ? (
+        <span className="flex-1" />
       ) : (
         // Draws outside React, so the microphone's levels never re-render the composer.
         <VoiceLevelLine
@@ -291,38 +292,24 @@ function CallState(props: CallProps & { readonly account: string | null }) {
           key={state}
           aria-hidden
           data-state={state}
-          className="invisible col-start-1 row-start-1 h-0 overflow-hidden ps-32 text-sm whitespace-nowrap tabular-nums before:content-[attr(data-state)] pointer-coarse:ps-38 sm:text-xs"
+          className="invisible col-start-1 row-start-1 h-0 overflow-hidden ps-26 text-sm whitespace-nowrap tabular-nums before:content-[attr(data-state)] sm:text-xs"
         />
       ))}
-      <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-0.5">
+      <div className="col-start-1 row-start-1 flex w-0 min-w-full items-center gap-0.5">
         <MicrophoneButton target={target} call={call} />
         {call.state === "held" ? (
           <ResumeButton target={target} call={call} accountLabel={accountLabel} />
+        ) : accountLabel === null ? (
+          status
         ) : (
-          <>
-            {accountLabel === null ? (
-              status
-            ) : (
-              <SharedTooltipTrigger render={status} label={accountLabel} />
-            )}
-            <div className={cn("flex", TOUCH_GAP_BEFORE)}>
-              <VoiceButton
-                label={gt`Hold call`}
-                hint={gt`Mutes your microphone and speaker`}
-                disabled={call.state !== "active"}
-                onClick={() => liveVoiceCalls.setHeld(target, true)}
-              >
-                <PauseIcon />
-              </VoiceButton>
-            </div>
-          </>
+          <SharedTooltipTrigger render={status} label={accountLabel} />
         )}
       </div>
     </div>
   );
 }
 
-/** Says that the call is held, and resumes it. */
+/** Says that the call is held, as another one has the microphone, and takes it back. Looks like Muted. */
 function ResumeButton(props: CallProps & { readonly accountLabel: string | null }) {
   const gt = useGT();
   const { target, call, accountLabel } = props;
@@ -331,13 +318,14 @@ function ResumeButton(props: CallProps & { readonly accountLabel: string | null 
       render={
         <Button
           type="button"
-          variant="warning-outline"
+          variant="ghost"
           size="xs"
+          data-pressed=""
           aria-label={gt`Resume call`}
           aria-description={gt`On hold`}
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => liveVoiceCalls.setHeld(target, false)}
-          className="min-w-0 flex-1"
+          className="min-w-0 shrink"
         />
       }
       label={
@@ -349,7 +337,7 @@ function ResumeButton(props: CallProps & { readonly accountLabel: string | null 
       }
     >
       {call.reconnecting ? <Spinner aria-hidden size="xs" tone="muted" /> : <PlayIcon />}
-      <span className="truncate text-foreground">
+      <span className="truncate">
         {gt`On hold`}
         {call.reconnecting ? <> · {gt({ context: "voice call status" })`Connecting`}</> : null}
       </span>
@@ -359,40 +347,38 @@ function ResumeButton(props: CallProps & { readonly accountLabel: string | null 
 
 /** For a finger a button reaches 44 px, whatever its size. Nearer to each other, they would overlap. */
 const TOUCH_GAP = "gap-0.5 pointer-coarse:gap-4 pointer-coarse:sm:gap-5";
-const TOUCH_GAP_BEFORE = "pointer-coarse:ms-3.5 pointer-coarse:sm:ms-4.5";
+
+/** In every pill, however narrow. */
+function RepliesButton() {
+  const gt = useGT();
+  const [isMuted, setMuted] = useLiveVoiceRepliesMuted();
+  return (
+    <VoiceButton
+      label={gt`Mute replies`}
+      hint={gt`Read the answers instead of hearing them. The call still hears you.`}
+      pressed={isMuted}
+      onClick={() => setMuted(!isMuted)}
+    >
+      {isMuted ? <VolumeXIcon /> : <Volume2Icon />}
+    </VoiceButton>
+  );
+}
 
 interface SecondaryControl {
   readonly key: string;
   readonly label: string;
-  readonly hint?: string;
-  /** Only for one that is on or off. */
-  readonly pressed?: boolean;
-  readonly disabled?: boolean;
+  readonly disabled: boolean;
   readonly icon: ReactNode;
   readonly onClick: () => void;
 }
 
 /** What a narrow pill keeps in its menu. All of them have one place, wherever the pill is. */
 function useSecondaryControls({
-  call,
   chat,
   composer,
 }: LiveVoicePillProps): ReadonlyArray<SecondaryControl | "captions"> {
   const gt = useGT();
-  const [isMuted, setMuted] = useLiveVoiceRepliesMuted();
   return [
-    ...(isStreaming(call)
-      ? [
-          {
-            key: "replies",
-            label: gt`Mute replies`,
-            hint: gt`Read the answers instead of hearing them. The call still hears you.`,
-            pressed: isMuted,
-            icon: isMuted ? <VolumeXIcon /> : <Volume2Icon />,
-            onClick: () => setMuted(!isMuted),
-          },
-        ]
-      : []),
     // Only the Stage has captions, and only the chat has a composer.
     chat.isHidden
       ? "captions"
@@ -563,6 +549,7 @@ export function LiveVoicePill(props: LiveVoicePillProps) {
       )}
     >
       <CallState target={target} call={call} account={account} />
+      {isStreaming(call) ? <RepliesButton /> : null}
       <div
         className={cn(
           "hidden items-center @sm/call:flex pointer-coarse:@max-lg/call:hidden",
@@ -576,8 +563,6 @@ export function LiveVoicePill(props: LiveVoicePillProps) {
             <VoiceButton
               key={control.key}
               label={control.label}
-              hint={control.hint}
-              pressed={control.pressed}
               disabled={control.disabled}
               onClick={control.onClick}
             >
@@ -604,19 +589,11 @@ export function LiveVoicePill(props: LiveVoicePillProps) {
           {secondary.map((control) =>
             control === "captions" ? (
               <LiveVoiceCaptionsSubmenu key={control} />
-            ) : control.pressed === undefined ? (
+            ) : (
               <MenuItem key={control.key} disabled={control.disabled} onClick={control.onClick}>
                 {control.icon}
                 {control.label}
               </MenuItem>
-            ) : (
-              <MenuCheckboxItem
-                key={control.key}
-                checked={control.pressed}
-                onCheckedChange={control.onClick}
-              >
-                {control.label}
-              </MenuCheckboxItem>
             ),
           )}
           <MenuItem disabled={putAway.disabled} onClick={() => putAway.onClick(true)}>

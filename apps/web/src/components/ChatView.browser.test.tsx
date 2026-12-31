@@ -1557,11 +1557,10 @@ it("shows a call's state and all of its controls in one pill above the composer"
   expect(pill.element().closest('[data-chat-composer-stack="true"]')).not.toBeNull();
   expect(pill.element().closest('[data-chat-composer-main-surface="true"]')).toBeNull();
   expect(pill.element().querySelector("canvas")).not.toBeNull();
-  const hold = screen.getByRole("button", { name: "Hold call" });
   for (const button of screen.getByRole("button", { name: /call|Mute/ }).elements())
     expect(pill.element().contains(button)).toBe(true);
-  await userEvent.click(hold);
-  expect(call.setHeld).toHaveBeenLastCalledWith(call.target, true);
+  // Only another call holds this one.
+  await expect.element(screen.getByRole("button", { name: /hold/i })).not.toBeInTheDocument();
 
   for (const [view, status] of [
     [{}, "Listening"],
@@ -1576,8 +1575,8 @@ it("shows a call's state and all of its controls in one pill above the composer"
   await call.show({ state: "held", reconnecting: true });
   const resume = pill.getByRole("button", { name: "Resume call" });
   await expect.element(resume).toHaveTextContent("On hold · Connecting");
-  await call.show({ state: "held" });
-  await expect.element(resume).toHaveTextContent("On hold");
+  await call.show({ state: "held", microphoneMuted: true });
+  await vi.waitFor(() => expect(pill.element().textContent).toBe("MutedOn hold"));
   await expect
     .element(screen.getByRole("status").filter({ hasText: /^On hold$/ }))
     .toBeInTheDocument();
@@ -2039,20 +2038,20 @@ it("gives a finger room on a call, and no keyboard on the way back to the chat",
   const zoomIn = page.getByRole("button", { name: "Zoom in" });
   const showChat = page.getByRole("button", { name: "Show chat" });
   await expect.element(zoomIn).toBeVisible();
-  await expectRoom("Hold call", "End call", "Zoom out", "Zoom in");
+  await expectRoom("More call controls", "End call", "Zoom out", "Zoom in");
   await userEvent.click(showChat);
-  await expectRoom("Hold call", "End call");
+  await expectRoom("More call controls", "End call");
 
   // Neither does the message box unfold for the pill, which the step after this needs.
   await userEvent.click(page.getByRole("button", { name: "More call controls" }));
   await userEvent.click(page.getByRole("menuitem", { name: "Hide call controls" }));
   const mark = page.getByRole("button", { name: "Show call controls" });
   await userEvent.click(mark);
-  await expectRoom("Hold call", "End call");
+  await expectRoom("More call controls", "End call");
 
   // From here the message box has the focus when the Stage opens.
   await userEvent.click(page.getByRole("button", { name: "Expand composer" }));
-  await expectRoom("Hold call", "End call");
+  await expectRoom("More call controls", "End call");
   await userEvent.click(page.getByRole("button", { name: "Toggle right panel" }));
   await expect.element(zoomIn).toBeVisible();
   await userEvent.click(showChat);
@@ -2145,7 +2144,6 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
     const middle = panel.getBoundingClientRect();
     expect(left + right).toBeCloseTo(middle.left + middle.right, 0);
   });
-  await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeEnabled();
   await expect.element(screen.getByRole("button", { name: "End call" })).toBeEnabled();
   await vi.waitFor(() =>
     expect(sync).toHaveBeenLastCalledWith(
@@ -2549,7 +2547,7 @@ it("speaks plain text to a live call and gives other work to the thread", async 
   });
   await expect.element(editor).not.toHaveTextContent("And port 5000");
   await call.show({});
-  await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "End call" })).toBeVisible();
 
   // The call cannot see an image, so its message goes to the thread as usual.
   const files = new DataTransfer();
@@ -2675,7 +2673,7 @@ it("runs a streaming call from the same button, and leaves nothing open after it
     }),
   ]);
   socket.say({ type: "ready", callId: "call" });
-  await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "End call" })).toBeVisible();
   await vi.waitFor(() => expect(socket.sent).toContain("audio"));
   socket.say({ type: "transcript-final", text: "How is the build?" });
   socket.say({ type: "reply-started", replyId: "reply" });
@@ -2750,7 +2748,7 @@ it("runs a streaming call from the same button, and leaves nothing open after it
   expect(live.getAudioTracks()[0]!.readyState).toBe("ended");
   expect(socket.sent.at(-1)).toEqual({ type: "stop" });
   socket.say({ type: "closed" });
-  await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "End call" })).toBeVisible();
 
   const selected = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
   next.say({
