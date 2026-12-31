@@ -184,8 +184,6 @@ function MicrophoneButton({ target, call }: CallProps) {
         <span className="truncate text-destructive-foreground">
           {gt({ context: "microphone state" })`Muted`}
         </span>
-      ) : call.state === "held" ? (
-        <span className="flex-1" />
       ) : (
         // Draws outside React, so the microphone's levels never re-render the composer.
         <VoiceLevelLine
@@ -193,7 +191,12 @@ function MicrophoneButton({ target, call }: CallProps) {
           history={liveVoiceCalls.getLevels(target)}
           fadeEdges="symmetric"
           // Without a width of its own, or its bitmap would push the pill apart.
-          className={cn(VOICE_LEVEL_PILL_METER, "h-4 w-0 min-w-5 flex-1")}
+          className={cn(
+            VOICE_LEVEL_PILL_METER,
+            "h-4 w-0 flex-1",
+            // On hold it gives its room to the way back.
+            call.state !== "held" && "min-w-5",
+          )}
         />
       )}
     </VoiceButton>
