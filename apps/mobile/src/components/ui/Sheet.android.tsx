@@ -5,6 +5,7 @@ import { FormSheet } from "react-native-screens";
 import { useResolveClassNames } from "uniwind";
 import { AppBar } from "./AppBar";
 import { BottomSheetContext } from "./BottomSheetContext";
+import { KeyboardDockContext, NO_KEYBOARD_DOCK } from "./keyboardDock";
 import { RoutedFormSheetContext } from "./RoutedFormSheetContext";
 import { ScreenContent } from "./ScreenContent";
 import { SheetOpenContext } from "./SheetOpenContext";
@@ -60,23 +61,26 @@ export function Sheet(props: SheetProps) {
                   : { onBack: close })}
               />
             )}
-            <ScreenContent avoidsKeyboard={confirm !== undefined || page?.confirm !== undefined}>
-              <SheetOpenContext value={isOpen}>
-                {/* Stays mounted under a page, so the form keeps its scroll position. */}
-                <View collapsable={false} className={page ? "hidden" : "flex-1"}>
-                  {props.children}
-                </View>
-                {pages.map((entry) => (
-                  <View
-                    key={entry.key}
-                    collapsable={false}
-                    className={entry === page ? "flex-1" : "hidden"}
-                  >
-                    {entry.children}
+            {/* A window of its own, which the dock below the app does not reach. */}
+            <KeyboardDockContext value={NO_KEYBOARD_DOCK}>
+              <ScreenContent avoidsKeyboard={confirm !== undefined || page?.confirm !== undefined}>
+                <SheetOpenContext value={isOpen}>
+                  {/* Stays mounted under a page, so the form keeps its scroll position. */}
+                  <View collapsable={false} className={page ? "hidden" : "flex-1"}>
+                    {props.children}
                   </View>
-                ))}
-              </SheetOpenContext>
-            </ScreenContent>
+                  {pages.map((entry) => (
+                    <View
+                      key={entry.key}
+                      collapsable={false}
+                      className={entry === page ? "flex-1" : "hidden"}
+                    >
+                      {entry.children}
+                    </View>
+                  ))}
+                </SheetOpenContext>
+              </ScreenContent>
+            </KeyboardDockContext>
             <View
               pointerEvents="none"
               className="absolute top-1 h-1 w-8 self-center rounded-full bg-header-foreground/40"

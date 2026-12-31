@@ -78,7 +78,13 @@ export function LiveVoiceCaptions({ target }: { readonly target: LiveVoiceTarget
 }
 
 /** Turns the captions of voice calls on this phone off and on, and sets their size. Wraps its button. */
-export function LiveVoiceCaptionsMenu({ children }: { readonly children: ReactNode }) {
+export function LiveVoiceCaptionsMenu({
+  children,
+  className,
+}: {
+  readonly children: ReactNode;
+  readonly className?: string;
+}) {
   const gt = useGT();
   const size = useLiveVoiceCaptionsSize();
   const labels = {
@@ -90,6 +96,7 @@ export function LiveVoiceCaptionsMenu({ children }: { readonly children: ReactNo
     <Menu
       accessible
       accessibilityRole="button"
+      {...(className === undefined ? {} : { className })}
       accessibilityLabel={`${gt`Captions`}, ${labels[size]}`}
       title={gt`Captions`}
       actions={LIVE_VOICE_CAPTIONS_SIZES.map((id) => ({

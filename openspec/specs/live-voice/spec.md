@@ -370,9 +370,9 @@ empty Send MUST NOT turn into Call.
 ### Requirement: call controls
 
 During a call, web and desktop MUST have one pill with the call's state and all of its controls, and the
-composer MUST have none. A held call MUST have one On hold button that resumes it, including on Android.
-Handoffs MUST appear only as the call's state and as the thread's own turns. The level MUST redraw only when
-a sample changes it.
+composer MUST have none. A held call MUST have one On hold button that resumes it. Handoffs MUST appear only as
+the call's state and as the thread's own turns. The level MUST redraw only when a sample changes it. The
+Android app has a dock instead, see below.
 
 #### Scenario: a call is held
 
@@ -3049,7 +3049,6 @@ move, and MUST NOT leave a second call behind.
 The Android app MUST run a call in a foreground service of the microphone type, so the call goes
 on while the phone is locked or shows another app. The service MUST start only from the user's
 own action in the app and end with the call. Its notification MUST offer Hold or Resume, and End.
-The app MUST show the call with the same controls, and name its account, above every screen.
 
 #### Scenario: the phone is locked during a call
 
@@ -3061,6 +3060,56 @@ The app MUST show the call with the same controls, and name its account, above e
 
 - **WHEN** the user swipes the app away during a call
 - **THEN** the call ends as one the user ended
+
+### Requirement: the dock of a call on Android
+
+The Android app MUST keep the controls of a call in one dock below every page. The dock MUST have room of its
+own, so that it covers nothing and nothing in the window covers it. Its lowest row MUST be Mute, More and End,
+and More MUST open Captions, Replies and Hold in a row above. These MUST never move, change places or go. One
+that cannot be used MUST be dimmed where it is. End MUST work in every state.
+
+#### Scenario: a call connects
+
+- **WHEN** the call is still connecting
+- **THEN** End is where it always is and ends it, and Hold is dimmed
+
+#### Scenario: a call on Codex Live
+
+- **WHEN** the user opens the second row during a call that cannot mute its replies
+- **THEN** Replies is dimmed between Captions and Hold
+
+#### Scenario: a call is held on Android
+
+- **WHEN** the user puts the call on hold
+- **THEN** the second row stays open, with a lit Resume where Hold was
+- **AND** Mute and More are dimmed in their places
+
+### Requirement: the dock makes room for the page
+
+On the Stage and in the chat, the dock MUST start as a strip without buttons that says whether the microphone
+is on and what is going on. A tap or a swipe up MUST open it, and a tap on the strip or a swipe down MUST close
+it. Neither time nor a touch on the page may. Muted, On hold and Reconnecting MUST be plain in the strip too.
+While the user types, the strip MUST lie between the composer and the keyboard.
+
+#### Scenario: the user types during a call
+
+- **WHEN** the keyboard opens in the chat while the dock is open
+- **THEN** the dock is a strip again, directly above the keyboard and below the composer
+
+#### Scenario: a tap on the Stage
+
+- **WHEN** the user taps a fold, a page or a diagram on the Stage
+- **THEN** the dock stays as it is
+
+### Requirement: a call away from its thread on Android
+
+Away from the call's thread, the strip MUST stay at the bottom, above the tab bar. A tap on it MUST lead to that
+thread.
+
+#### Scenario: the user looks something up in Settings
+
+- **WHEN** a call is on and the user opens Settings
+- **THEN** the strip lies above the tab bar and still says whether the microphone is muted
 
 ### Requirement: streaming calls on Android
 

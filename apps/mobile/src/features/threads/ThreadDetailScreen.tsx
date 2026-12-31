@@ -26,6 +26,7 @@ import {
   useEnvironmentServerConfig,
   useThreadReportedModelSelection,
 } from "../../state/entities";
+import { useKeyboardDock } from "../../components/ui/keyboardDock";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
 import type { useMissingWorkspace } from "./useThreadWorkspace";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
@@ -766,7 +767,7 @@ function ThreadDetailBody(
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
   const composerBottomInset = useComposerBottomInset();
-  const composerKeyboardOffset = composerBottomInset;
+  const composerKeyboardOffset = composerBottomInset + useKeyboardDock().below;
   const contentPresentationKind = props.contentPresentation.kind;
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,

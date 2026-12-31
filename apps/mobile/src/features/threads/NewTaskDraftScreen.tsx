@@ -14,6 +14,7 @@ import { scopedProjectKey } from "../../lib/scopedEntities";
 import { connectionTone } from "../connection/connectionTone";
 import { runtimeConnectionErrorText } from "../connection/environmentStatusText";
 import { AppBar } from "../../components/ui/AppBar";
+import { useKeyboardDock } from "../../components/ui/keyboardDock";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
@@ -197,6 +198,7 @@ export function NewTaskDraftScreen(props: {
   readonly group?: ThreadGroup;
 }) {
   const gt = useGT();
+  const keyboardDock = useKeyboardDock();
   const m = useMessages();
   const [creationMetadata] = useState(makeTurnCommandMetadata);
   const projects = useProjects();
@@ -1099,7 +1101,11 @@ export function NewTaskDraftScreen(props: {
   if (!flow.selectedModel) {
     return (
       <ThreadScreenFallback header={<AppBar title={gt`New thread`} onBack={goBack} />}>
-        <KeyboardStickyView pointerEvents="box-none" style={{ flex: 1 }}>
+        <KeyboardStickyView
+          pointerEvents="box-none"
+          style={{ flex: 1 }}
+          offset={{ opened: keyboardDock.below }}
+        >
           <View pointerEvents="box-none" className="flex-1 justify-end gap-3 p-4">
             {environmentControl}
             <Text className="text-foreground-muted">

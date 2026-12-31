@@ -16,7 +16,6 @@ import { part, plural, useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Pressable, ScrollView, View } from "react-native";
 
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { cn } from "../../lib/cn";
@@ -30,7 +29,7 @@ import { SourceFileSurface } from "../files/SourceFileSurface";
 import { nativeSourceRowId } from "../files/nativeSourceFileAdapter";
 import { prepareSourceFileDocument } from "../files/source-file-document";
 import { useWorkspacePaneState } from "../layout/adaptive-workspace-context";
-import { LiveVoiceCaptions, LiveVoiceCaptionsMenu } from "../live-voice/LiveVoiceCaptions";
+import { LiveVoiceCaptions } from "../live-voice/LiveVoiceCaptions";
 import {
   liveVoiceBlocksDictation,
   reportMobileLiveVoiceStagePaint,
@@ -300,10 +299,9 @@ export function ThreadStage({
           onClose={() => setStageOpen(threadKey, false)}
         >
           <>
-            <View className="shrink-0 flex-row items-center border-b border-border">
+            <View className="shrink-0 border-b border-border">
               <ScrollView
                 horizontal
-                className="flex-1"
                 showsHorizontalScrollIndicator={false}
                 contentContainerClassName="gap-1 px-3 py-1.5"
               >
@@ -327,18 +325,6 @@ export function ThreadStage({
                   </Pressable>
                 ))}
               </ScrollView>
-              {onCall ? (
-                <LiveVoiceCaptionsMenu>
-                  <View className="size-11 items-center justify-center">
-                    <SymbolView
-                      name="captions.bubble"
-                      size={20}
-                      tintColorClassName="accent-icon"
-                      type="monochrome"
-                    />
-                  </View>
-                </LiveVoiceCaptionsMenu>
-              ) : null}
             </View>
             {item.kind === "file" ? (
               <StageFile

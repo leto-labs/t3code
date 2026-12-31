@@ -26,7 +26,10 @@ export function StageFrame(props: StageFrameProps) {
   );
 }
 
-/** In the window, unlike a sheet, so that it covers no controls of a call. */
+/**
+ * In the window, unlike a sheet, so that nothing covers a call's dock below it. The thread stays
+ * where it was underneath.
+ */
 function StagePage(props: StageFrameProps) {
   useHardwareBack(true, () => {
     props.onClose();
@@ -79,6 +82,7 @@ function StageColumn(props: StageFrameProps) {
 }
 
 function StageBody({ children }: { readonly children: ReactNode }) {
+  // None during a call, whose dock is below.
   const { bottom } = useSafeAreaInsets();
   return (
     <ScreenContent>

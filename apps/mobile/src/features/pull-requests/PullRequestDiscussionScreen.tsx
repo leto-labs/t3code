@@ -5,6 +5,7 @@ import {
   resolvePullRequestReviewAnchor,
 } from "@t3tools/shared/pullRequestAnchor";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { useKeyboardDock } from "../../components/ui/keyboardDock";
 import { useAtomRefresh } from "@effect/atom-react";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import {
@@ -59,6 +60,7 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
   const messages = useMessages();
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
+  const keyboardDock = useKeyboardDock();
   const bottomInset = keyboardVisible ? 8 : Math.max(insets.bottom, 12);
   const activity = useEnvironmentQuery(composerPullRequests.activity(target));
   const detail = useEnvironmentQuery(composerPullRequests.detail(target));
@@ -180,6 +182,7 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
       <KeyboardAvoidingView
         automaticOffset
         behavior="height"
+        keyboardVerticalOffset={keyboardDock.height}
         className="flex-1 bg-screen"
         // Any touch, such as replying or loading replies, ends the wait to reposition the link.
         onTouchStart={() => {

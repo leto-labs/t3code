@@ -24,6 +24,7 @@ import { KeyboardStickyView } from "react-native-keyboard-controller";
 
 import { RelativeTime } from "../../components/RelativeTime";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { useKeyboardDock } from "../../components/ui/keyboardDock";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -517,6 +518,7 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
   const returnToList = useAndroidWorkspaceBack();
   const { layout } = useAdaptiveWorkspaceLayout();
   const composerBottomInset = useComposerBottomInset();
+  const keyboardDock = useKeyboardDock();
   const deviceType = useDeviceType();
   // The thread screen's composer host: the same metrics, so the same reserved regions and insets.
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
@@ -799,7 +801,7 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
               enabled={deviceType !== "duo-unfolded" || composerFocused}
               pointerEvents="box-none"
               style={{ position: "absolute", bottom: 0, left: 0, right: 0, top: 0 }}
-              offset={{ closed: 0, opened: composerBottomInset }}
+              offset={{ closed: 0, opened: composerBottomInset + keyboardDock.below }}
             >
               <View
                 pointerEvents="box-none"

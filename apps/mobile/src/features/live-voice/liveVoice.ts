@@ -756,6 +756,7 @@ export function useLiveVoiceBlocksDictation(): boolean {
 }
 
 let showThread: (target: LiveVoiceTarget) => void = () => {};
+export const showCalledThread = (target: LiveVoiceTarget) => showThread(target);
 
 /** Sets how the app shows the thread a call has moved to. */
 export function installLiveVoiceNavigation(navigate: (path: string) => void): () => void {

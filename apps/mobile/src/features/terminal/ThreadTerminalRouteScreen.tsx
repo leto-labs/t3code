@@ -1,4 +1,5 @@
 import * as Dialog from "../../components/ui/Dialog";
+import { useKeyboardDock } from "../../components/ui/keyboardDock";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import {
   AuthTerminalReadScope,
@@ -625,6 +626,7 @@ function ThreadTerminal(props: {
   }, [hostPlatform]);
   const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
   const keyboardHeight = useKeyboardState((state) => state.height);
+  const keyboardDock = useKeyboardDock();
   const keyboardShowEpoch = useSyncExternalStore(subscribeKeyboardShowing, getKeyboardShowEpoch);
   // The accessory follows the keyboard, except that the dismiss and show
   // buttons flip it ahead of the keyboard animation.
@@ -641,7 +643,8 @@ function ThreadTerminal(props: {
         (!SHOWCASE_ENABLED || keyboardFocusRequest > 0 || isKeyboardVisible)
       : !SHOWCASE_ENABLED;
   const terminalBottomInset =
-    (isKeyboardVisible ? keyboardHeight : 0) + (isAccessoryVisible ? TERMINAL_ACCESSORY_HEIGHT : 0);
+    (isKeyboardVisible ? keyboardHeight - keyboardDock.below : 0) +
+    (isAccessoryVisible ? TERMINAL_ACCESSORY_HEIGHT : 0);
 
   const terminalMenuSessions: ReadonlyArray<TerminalMenuSession> = buildTerminalMenuSessions(
     {
@@ -1064,7 +1067,7 @@ function ThreadTerminal(props: {
               {isAccessoryVisible ? (
                 <KeyboardStickyView
                   style={{ position: "absolute", bottom: 0, left: 0, right: 0 }}
-                  offset={{ closed: 0, opened: 0 }}
+                  offset={{ closed: 0, opened: keyboardDock.below }}
                 >
                   <View
                     className="border-t"
