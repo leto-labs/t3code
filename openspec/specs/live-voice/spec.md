@@ -1211,10 +1211,9 @@ their own below it. The panel MUST be that much shorter, so the controls never c
 
 ### Requirement: calls on a Stage read from afar
 
-On web and desktop, a call's controls and words MUST grow with the scale of the Stage they belong to,
-never below their normal size, and MUST fit the window. On a phone they keep their normal size. The strip
-MUST keep its height while words come and go. Unless they are large, a wide window MUST show the words in
-it, beside the controls. Where they do not fit there, and on Android, they float over the end of the Stage.
+On web and desktop, a call's controls MUST grow with the scale of the Stage they belong to, never below their
+normal size, and MUST fit the window. On a phone they keep their normal size. The strip MUST keep its height
+while words come and go.
 
 #### Scenario: words come and go
 
@@ -1230,7 +1229,7 @@ offered and disabled as in the composer. A terminal or browser that is not on th
 
 - **WHEN** a maximized Stage at 225 percent has no call, and the user presses Start call on it
 - **THEN** the call starts without the chat coming back, and its controls take the button's place
-- **AND** the controls and the words are at 225 percent too
+- **AND** the controls are at 225 percent too
 
 ### Requirement: call controls in a narrow window
 
@@ -1244,23 +1243,23 @@ layout. In the chat, the collapsed composer MUST show Hold and End too.
 
 ### Requirement: words over the Stage
 
-While the Stage hides the chat, web, desktop and Android MUST show what is being said in at most two lines,
-or more if large or muted, at the bottom: the user's words, then the reply's, which take all lines unless the
-user's words fit whole above them. They MUST be the latest words and MUST go away a few seconds after the last
-one, except a muted reply. They MUST NOT take clicks, appear while the chat is in view, or be read out by a
-screen reader as they arrive.
+While the Stage hides the chat, web, desktop and Android MUST show what is being said over it, in at most two
+lines, or more if large or muted: the user's words, then the reply's, which take all lines unless the user's
+words fit whole above them. They MUST be the latest words and MUST go away a few seconds after the last one,
+except a muted reply. They MUST NOT appear while the chat is in view, take clicks beside their box, or be read
+out by a screen reader as they arrive.
 
 #### Scenario: a long reply over a diagram
 
 - **WHEN** the call explains a diagram that fills the workspace
 - **THEN** two lines follow its voice, with nothing left of the question
-- **AND** on a wide window they cover nothing, and elsewhere the diagram is free again shortly after it stops
+- **AND** the diagram is free again shortly after it stops
 
 #### Scenario: a highlight at the end of a diagram or a file
 
 - **WHEN** the call highlights the last node of a zoomed diagram, or the last lines of a file or diff, on a
   Stage that hides the chat
-- **THEN** they come into view above the controls, and on a wide window above the words too
+- **THEN** they come into view above the controls and above captions at the bottom
 
 #### Scenario: the text of a streaming reply is far ahead of its voice
 
@@ -1272,35 +1271,65 @@ screen reader as they arrive.
 - **WHEN** the user talks over a reply whose words are shown
 - **THEN** those words go together with the change to listening, before any new words arrive
 
-### Requirement: large captions over the Stage
+### Requirement: size of the captions
 
-While the Stage hides the chat during a call, web and desktop MUST offer Large captions, off by default and
-kept on the device. When on, the words of either engine MUST float centered over the end of the Stage, not in
-the strip, on an opaque background, in at most three lines, or four if muted in a narrow window. Their size
-MUST follow the window, not the Stage's zoom, so that a capital is at least 3 percent of the height of a 16:9
-picture. Nothing in them moves by itself. Android has none.
+Web and desktop MUST offer captions off, normal, large and very large, beside the call's controls and in the
+Voice settings. The device MUST keep the choice, which starts as normal. Normal ones have two lines, and larger
+ones three, or four if muted in a narrow window. Their size MUST follow the window, not the Stage's zoom. In
+large ones a capital is at least 3 percent of the height of a 16:9 picture, and very large ones are half as
+large again. Android has one size.
 
 #### Scenario: a room reads along
 
 - **WHEN** large captions are on and a 100 inch picture shows the Stage at 1080p or 4K, at any zoom
 - **THEN** a capital is about 38 mm high, and can be read from five metres
 
-#### Scenario: a highlight at the end with large captions
+#### Scenario: captions are off
+
+- **WHEN** the user turns captions off
+- **THEN** nothing is shown over the Stage, also when replies are muted
+
+### Requirement: the box of the captions
+
+On web and desktop, captions MUST have an opaque box that is as wide and as high as the lines in it, up to a
+limit. Text MUST start at a fixed edge, so that no word moves sideways while others come in. Captions MUST NOT
+change the size of anything on the Stage. While they are at its end, what the lowest row shows MUST scroll far
+enough for its last lines to come above them.
+
+#### Scenario: the user's words no longer fit
+
+- **WHEN** a reply of one line answers a question of three lines
+- **THEN** the box is one line high, without empty lines where the question was
+
+#### Scenario: a page beside a file
+
+- **WHEN** an HTML page and a file are side by side and captions are turned on, change size or go away
+- **THEN** both keep their size, and the page is not cut off
+- **AND** once the page is scrolled to its end, scrolling on moves its last lines above the captions
+
+#### Scenario: a highlight at the end
 
 - **WHEN** the call highlights the last node of a zoomed diagram, or the last lines of a file
 - **THEN** they come into view above the captions
-- **AND** a diff can be scrolled until its last line is above them
+- **AND** a diff or a table can be scrolled until its last line is above them
 
-#### Scenario: a page or a table with large captions
+### Requirement: moving the captions
 
-- **WHEN** large captions are on and an HTML page or a table is in the lowest row of the Stage
-- **THEN** it ends above the captions, so a page laid out for its window has only that height
-- **AND** panes in higher rows keep their height
+On web and desktop, the user MUST be able to move the captions anywhere over the Stage above the call's
+controls, by dragging the box or with the arrow keys while it has the focus. The device MUST keep the place.
+The box MUST stay whole in view when it grows or the window changes. A double click on it, and Move back in
+the menu of the captions, MUST bring it back to the bottom center.
 
-#### Scenario: large captions come and go
+#### Scenario: a diagram under the captions
 
-- **WHEN** words appear or go away while large captions are on
-- **THEN** nothing on the Stage moves
+- **WHEN** the user drags the captions from the bottom to the top right corner
+- **THEN** they stay there for the next words, the next call and in a smaller window
+- **AND** a longer reply grows away from the edge
+
+#### Scenario: words end while the user moves them
+
+- **WHEN** the last words go away while the user drags the box or it has the focus of the keyboard
+- **THEN** they stay until the user lets go
 
 ### Requirement: transcripts
 

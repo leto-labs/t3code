@@ -782,6 +782,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("ElevenLabs OpenAI API key secret live voice call speech dictation")],
   },
   {
+    id: "live-voice-captions",
+    title: msg("Captions"),
+    to: "/settings/voice",
+    searchTerms: [msg("live voice call Stage subtitles size large projector")],
+  },
+  {
     id: "voice-microphone",
     title: msg("Microphone"),
     to: "/settings/voice",

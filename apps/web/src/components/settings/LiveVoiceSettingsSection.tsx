@@ -24,8 +24,14 @@ import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useEnvironmentProvidersIgnoringCheckedAt } from "../../state/environments";
 import { liveVoiceEnvironment, useLiveVoiceCalls } from "../../state/liveVoice";
+import {
+  LiveVoiceCaptionsSize,
+  setLiveVoiceCaptionsSize,
+  useLiveVoiceCaptionsSize,
+} from "../../state/liveVoiceCaptions";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { useLiveVoiceCaptionsSizeLabels } from "../chat/LiveVoiceCaptions";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { Badge } from "../ui/badge";
@@ -564,6 +570,39 @@ function ViewportRoutingRow() {
   );
 }
 
+function CaptionsRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const size = useLiveVoiceCaptionsSize();
+  const labels = useLiveVoiceCaptionsSizeLabels();
+  return (
+    <SettingsRow
+      devicePreference
+      {...setting("live-voice-captions")}
+      description={gt`Shows what is being said over the Stage while it hides the chat. Very large is for a projector.`}
+      control={
+        <Select<LiveVoiceCaptionsSize>
+          value={size}
+          onValueChange={(value) => {
+            if (value !== null) setLiveVoiceCaptionsSize(value);
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt`Captions`}>
+            <SelectValue>{labels[size]}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {LiveVoiceCaptionsSize.literals.map((value) => (
+              <SelectItem key={value} value={value}>
+                {labels[value]}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
 /** Realtime calls on a thread, beside the dictation and read aloud settings. */
 export function LiveVoiceSettingsSection() {
   const gt = useGT();
@@ -596,6 +635,7 @@ export function LiveVoiceSettingsSection() {
         </>
       ) : null}
       {enabled ? <ViewportRoutingRow /> : null}
+      {enabled ? <CaptionsRow /> : null}
     </SettingsSection>
   );
 }

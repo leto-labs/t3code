@@ -1,0 +1,60 @@
+/* Ends where the call's controls begin, which grow with the Stage except on a phone. */
+[data-live-voice-captions] {
+  --controls: calc(2.8125rem + max(env(safe-area-inset-bottom), 0.5rem));
+
+  bottom: var(--controls);
+}
+
+@media (width >= 40rem) and (height >= 40rem) {
+  [data-live-voice-captions] {
+    bottom: calc(var(--controls) * max(1, var(--stage-scale)));
+  }
+}
+
+/* In proportion to its letters. */
+[data-live-voice-captions-box] {
+  padding: 0.35em 0.6em;
+  border-width: max(1px, 0.035em);
+  border-radius: 0.4em;
+}
+
+/*
+ * Captions lie over the Stage and change the size of nothing on it. While they are at its end, what
+ * is there can be scrolled this much further, for its last lines to come above them.
+ */
+[data-preview-panel-mode]:has([data-live-voice-captions-at-end="normal"]) {
+  --captions-room: max(5rem, 9vh);
+}
+[data-preview-panel-mode]:has([data-live-voice-captions-at-end="large"]) {
+  --captions-room: max(8rem, 24vh);
+}
+[data-preview-panel-mode]:has([data-live-voice-captions-at-end="very_large"]) {
+  --captions-room: max(8rem, 34vh);
+}
+
+[data-preview-panel-mode]:has([data-live-voice-captions-at-end]) [data-stage-last-row] {
+  :is([data-stage-diagram-view], .file-preview-virtualizer, .diff-render-surface) {
+    scroll-padding-bottom: var(--captions-room);
+  }
+
+  :is(.file-preview-virtualizer, .diff-render-surface) {
+    padding-bottom: calc(var(--captions-room) + 1.5rem);
+  }
+
+  /* Not padding around it, which a fitted diagram would shrink for. */
+  [data-stage-diagram-canvas] {
+    margin-bottom: var(--captions-room);
+  }
+
+  [data-room-for-captions]::after {
+    content: "";
+    display: block;
+    height: var(--captions-room);
+  }
+
+  /* A page scrolls in its frame as before, and at its end the frame itself moves up. */
+  [data-room-for-captions="page"] {
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+}

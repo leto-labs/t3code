@@ -81,13 +81,12 @@ import type {
 } from "@t3tools/client-runtime/connection";
 import {
   LIVE_VOICE_TOUCH_GAP,
-  LargeCaptionsButton,
   LiveVoiceCallControls,
   LiveVoicePill,
   LiveVoiceStartButton,
   useLiveVoiceHandoffConfig,
 } from "./LiveVoiceControls";
-import { LiveVoiceCaptions, useLargeLiveVoiceCaptions } from "./LiveVoiceCaptions";
+import { LiveVoiceCaptions, LiveVoiceCaptionsButton } from "./LiveVoiceCaptions";
 import {
   liveVoiceCalls,
   liveVoiceErrorMessage,
@@ -5199,7 +5198,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       />
     ) : null;
   const onCall = liveVoiceCall !== null && liveVoiceTarget !== null;
-  const [hasLargeCaptions] = useLargeLiveVoiceCaptions();
+  const workspaceVoiceCaptions =
+    props.liveVoiceOverlayHost && onCall
+      ? createPortal(
+          <LiveVoiceCaptions
+            key={liveVoiceKey(liveVoiceTarget.environmentId, liveVoiceTarget.threadId)}
+            target={liveVoiceTarget}
+            canMute={liveVoiceCall.takesText === false}
+            stageScale={props.liveVoiceStageScale ?? 1}
+          />,
+          props.liveVoiceOverlayHost,
+        )
+      : null;
   const workspaceVoicePill =
     props.liveVoiceOverlayHost &&
     (onCall || (startCallButton && props.liveVoiceStageScale !== null))
@@ -5211,23 +5221,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             style={{ ["--stage-scale" as string]: onCall ? (props.liveVoiceStageScale ?? 1) : 1 }}
           >
             <div className="flex h-11 items-center justify-center gap-4 px-3">
-              {onCall ? (
-                <div
-                  data-live-voice-large-captions={hasLargeCaptions || undefined}
-                  className={cn(
-                    "pointer-events-none absolute inset-x-3 bottom-full flex justify-center",
-                    !hasLargeCaptions &&
-                      "pb-1.5 @xl:static @xl:w-lg @xl:min-w-0 @xl:justify-start @xl:p-0",
-                  )}
-                >
-                  <LiveVoiceCaptions
-                    key={liveVoiceKey(liveVoiceTarget.environmentId, liveVoiceTarget.threadId)}
-                    target={liveVoiceTarget}
-                    isLarge={hasLargeCaptions}
-                    canMute={liveVoiceCall.takesText === false}
-                  />
-                </div>
-              ) : null}
               <div
                 className={cn("flex min-w-0 items-center gap-1 sm:shrink-0", LIVE_VOICE_TOUCH_GAP)}
               >
@@ -5242,7 +5235,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         )?.displayName ?? null
                       }
                     />
-                    <LargeCaptionsButton />
+                    <LiveVoiceCaptionsButton />
                     <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
                   </>
                 ) : (
@@ -5356,6 +5349,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {...threadContextDropTargetProps()}
     >
       {workspaceVoicePill}
+      {workspaceVoiceCaptions}
       {voicePill === null ||
       (dictationLevelFloats && composerSuggestionsVisible) ? null : voicePillHost ? (
         createPortal(voicePill, voicePillHost)

@@ -1594,6 +1594,7 @@ export function VoiceSettingsPanel() {
         "voice-api-keys": hasVoiceApiKeys ? undefined : "voice-transcription-destination",
         "live-voice-engine": liveVoice.enabled ? undefined : "live-voice-enabled",
         "live-voice-viewport-routing": liveVoice.enabled ? undefined : "live-voice-enabled",
+        "live-voice-captions": liveVoice.enabled ? undefined : "live-voice-enabled",
         "live-voice-streaming-speech": liveVoice.showStreaming
           ? undefined
           : liveVoice.enabled

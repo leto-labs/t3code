@@ -330,7 +330,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       );
     case "html":
       return (
-        <div data-ends-above-captions className="min-h-0 flex-1 overflow-hidden">
+        <div data-room-for-captions="page" className="min-h-0 flex-1 overflow-hidden">
           <HtmlRenderFrame
             fill
             scale={scale}

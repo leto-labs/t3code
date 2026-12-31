@@ -61,7 +61,7 @@ export function connectStageDiagram(
   /** Each with the scale it began at. */
   let pinch: { distance: number; from: number; point: Point; held: Point } | null = null;
   let wheel: { end: number; from: number; point: Point; held: Point } | null = null;
-  /** Large captions lie over the end of the pane. */
+  /** Captions lie over the end of the pane. */
   const coveredHeight = () =>
     Number.parseFloat(win.getComputedStyle(view).scrollPaddingBottom) || 0;
   const freeHeight = () => view.clientHeight - coveredHeight();

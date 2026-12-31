@@ -1820,20 +1820,21 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
     activity.mockReturnValue("speaking");
     await call.show({});
     const captions = screen.getByRole("group", { name: "What is being said" }).element();
-    const { bottom, left, right, top } = captions.getBoundingClientRect();
-    return [...captions.querySelectorAll("p")].map((line) => {
-      const box = line.getBoundingClientRect();
-      const isIn = box.left >= left && box.right <= right && box.bottom > top && box.top < bottom;
-      return isIn ? Math.min(box.height, bottom - top) : 0;
-    });
+    const lines = captions.firstElementChild!;
+    const inLines = (height: number) =>
+      Math.round(height / Number.parseFloat(getComputedStyle(lines).lineHeight));
+    const [question, answer] = [...lines.children].map((line) =>
+      inLines(line.getBoundingClientRect().height),
+    );
+    return { question, answer, box: inLines(lines.clientHeight) };
   };
   using words = vi.spyOn(liveVoiceCalls, "getLatestWords");
   using activity = vi.spyOn(liveVoiceCalls, "getActivity");
-  // Both lines whole, at the size of what is on the Stage.
-  expect(await say("How?", "By its key.")).toEqual([45, 45]);
+  expect(await say("How?", "By its key.")).toEqual({ question: 1, answer: 1, box: 2 });
   const long = "Which of these steps would charge the same card twice? ".repeat(3);
-  expect((await say(long, "None."))[0]).toBe(0);
-  expect((await say("How?", long))[0]).toBe(0);
+  // What has no room leaves no empty lines behind.
+  expect(await say(long, "None.")).toEqual({ question: 0, answer: 1, box: 1 });
+  expect(await say("How?", long)).toMatchObject({ question: 0, box: 2 });
 
   await screen.getByRole("button", { name: "Show chat" }).click();
   await vi.waitFor(() =>

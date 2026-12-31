@@ -1,68 +1,338 @@
 import type { LiveVoiceTarget } from "@t3tools/client-runtime/live-voice";
-import { createLiveVoiceCaptions } from "@t3tools/client-runtime/live-voice-captions";
+import {
+  createLiveVoiceCaptions,
+  type LiveVoiceCaptions as Words,
+} from "@t3tools/client-runtime/live-voice-captions";
 import { textDirection } from "@t3tools/shared/textDirection";
-import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
-import { useState, useSyncExternalStore } from "react";
+import { CaptionsIcon, CaptionsOffIcon } from "lucide-react";
+import {
+  type CSSProperties,
+  type PointerEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
-import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { liveVoiceCalls, useLiveVoiceRepliesMuted } from "../../state/liveVoice";
-
-/** Whether this device shows them large enough for a room. */
-export const useLargeLiveVoiceCaptions = () =>
-  useLocalStorage("t3code:live-voice-large-captions:v1", false, Schema.Boolean);
+import {
+  LiveVoiceCaptionsSize,
+  setLiveVoiceCaptionsSize,
+  useLiveVoiceCaptionsPlace,
+  useLiveVoiceCaptionsSize,
+} from "../../state/liveVoiceCaptions";
+import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import "./LiveVoiceCaptions.css";
 
 /**
- * The last lines of what is being said: two beside the call's controls, or floating above them where
- * that is too narrow, and three over the Stage when large. In a narrow window a muted reply gets four,
- * since a line holds few letters there. Lines move up as they fill, so no word moves sideways.
- * Screen readers find them, but do not talk over the call to read them out. Pass a key for the target.
+ * They follow the window, not the Stage's zoom. With large ones on a 100 inch picture, a capital is
+ * 38 mm high, which is 26 arc minutes from 5 m away.
+ */
+const LOOKS = {
+  normal: {
+    width: 36,
+    className: "text-[max(1rem,min(1.2vw,1.8vh))]/[1.4]",
+    lines: "max-h-[2lh]",
+  },
+  large: {
+    width: 30,
+    className: "text-[max(1.25rem,min(3vw,4.4vh))]/[1.3]",
+    lines: "max-h-[3lh]",
+  },
+  very_large: {
+    width: 24,
+    className: "text-[max(1.25rem,min(4.5vw,6.6vh))]/[1.3]",
+    lines: "max-h-[3lh]",
+  },
+};
+const ARROWS: Partial<Record<string, readonly [x: number, y: number]>> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
+/** Of the Stage, for one press of an arrow key. */
+const ARROW_STEP = 1 / 40;
+const DRAG_PX = 3;
+/** Captions this near to the end of the Stage lie over the last lines there. */
+const AT_END = 0.1;
+
+const isSilent = ({ user, reply }: Words) => user === "" && reply === "";
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+/** What the captions can be moved in: their layer without its padding. */
+function areaOf(layer: HTMLElement) {
+  const box = layer.getBoundingClientRect();
+  const padding = Number.parseFloat(getComputedStyle(layer).paddingLeft);
+  return new DOMRect(
+    box.x + padding,
+    box.y + padding,
+    box.width - 2 * padding,
+    box.height - 2 * padding,
+  );
+}
+
+/** How far a box can go that way without leaving the area. */
+const within = (area: DOMRect, box: DOMRect, x: number, y: number) => ({
+  x: clamp(x, area.left - box.left, Math.max(area.left, area.right - box.width) - box.left),
+  y: clamp(y, Math.min(area.bottom, area.top + box.height) - box.bottom, area.bottom - box.bottom),
+});
+
+/** What the user said goes where it does not fit whole above the reply, and leaves no space behind. */
+function fitQuestion(lines: HTMLElement | null) {
+  const question = lines?.querySelector<HTMLElement>("[data-question]:not(:only-child)");
+  if (!lines || !question) return;
+  question.hidden = false;
+  question.hidden = lines.scrollHeight > lines.clientHeight + 1;
+}
+
+/**
+ * What is being said on a call, over the Stage that hides the chat. Render it beside the call's
+ * controls, in the panel of the Stage, with a key for the target. It is there without words too, for
+ * the room it needs at the end of the Stage not to come and go with them.
  */
 export function LiveVoiceCaptions(props: {
   readonly target: LiveVoiceTarget;
-  readonly isLarge: boolean;
   readonly canMute: boolean;
+  /** The call's controls grow with it, and the captions stay above them. */
+  readonly stageScale: number;
 }) {
-  const { target, isLarge } = props;
+  const size = useLiveVoiceCaptionsSize();
+  const [place, setPlace] = useLiveVoiceCaptionsPlace();
   const isMuted = useLiveVoiceRepliesMuted()[0] && props.canMute;
-  const gt = useGT();
-  const [captions] = useState(() => createLiveVoiceCaptions(liveVoiceCalls, target));
-  const { user, reply } = useSyncExternalStore(captions.subscribe, captions.getSnapshot);
-  if (user === "" && reply === "") return null;
+  if (size === "off") return null;
+  const look = LOOKS[size];
   return (
     <div
-      role="group"
-      aria-label={gt`What is being said`}
+      data-live-voice-captions
+      data-live-voice-captions-at-end={place === null || place.bottom < AT_END ? size : undefined}
       className={cn(
-        "pointer-events-none w-full border shadow-lg transition-opacity duration-200 select-none starting:opacity-0 motion-reduce:transition-none",
-        isLarge
-          ? "max-w-[30em] bg-background"
-          : "max-w-lg bg-background/95 rounded-xl px-3 py-1.5 text-base/6 sm:text-sm/5 @xl:border-0 @xl:p-0 @xl:shadow-none",
+        "pointer-events-none absolute inset-x-0 top-0 z-35 flex flex-col justify-end p-3 after:shrink after:basis-(--end)",
+        look.className,
       )}
+      style={
+        {
+          "--stage-scale": props.stageScale,
+          "--width": `min(${look.width}em, 100%)`,
+          "--left": place === null ? "(100% - var(--width)) / 2" : `${place.left * 100}%`,
+          "--end": `${(place?.bottom ?? 0) * 100}%`,
+        } as CSSProperties
+      }
     >
-      {/* From the bottom up, and what does not fit whole above the reply wraps out of view. */}
-      <div
-        className={cn(
-          "flex flex-col-reverse flex-wrap overflow-hidden",
-          isLarge ? "max-h-[3.9em]" : "max-h-12 sm:max-h-10",
-          isMuted && "max-sm:max-h-[4lh]",
-        )}
-      >
-        {user === "" ? null : (
-          <p
-            dir={textDirection(user)}
-            className="order-1 w-full shrink-0 wrap-break-word text-muted-foreground"
-          >
-            {user}
-          </p>
-        )}
-        {reply === "" ? null : (
-          <p dir={textDirection(reply)} className="w-full shrink-0 wrap-break-word text-foreground">
-            {reply}
-          </p>
-        )}
-      </div>
+      <CaptionsBox
+        target={props.target}
+        width={look.width}
+        lines={cn(look.lines, isMuted && "max-sm:max-h-[4lh]")}
+        onMove={setPlace}
+      />
     </div>
+  );
+}
+
+/**
+ * As wide and high as its words, up to a limit. It begins at a fixed edge and lines move up as they
+ * fill, so no word moves sideways. Screen readers find it, but do not talk over the call to read it out.
+ */
+function CaptionsBox(props: {
+  readonly target: LiveVoiceTarget;
+  readonly width: number;
+  readonly lines: string;
+  readonly onMove: (place: { readonly left: number; readonly bottom: number } | null) => void;
+}) {
+  const { target, onMove } = props;
+  const gt = useGT();
+  const [captions] = useState(() => createLiveVoiceCaptions(liveVoiceCalls, target));
+  const latest = useSyncExternalStore(captions.subscribe, captions.getSnapshot);
+  // Words that go away while the user moves the box would take it out of their hand.
+  const [isHeld, setHeld] = useState(false);
+  const [shown, setShown] = useState(latest);
+  if (shown !== latest && !(isHeld && isSilent(latest))) setShown(latest);
+  const { user, reply } = shown;
+  const isRightToLeft = textDirection(reply || user) === "rtl";
+  const row = useRef<HTMLDivElement>(null);
+  const lines = useRef<HTMLDivElement>(null);
+  const drag = useRef<{
+    readonly id: number;
+    readonly x: number;
+    readonly y: number;
+    moved: boolean;
+  } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- only the laid out lines tell what fits, and before paint nothing flickers
+  useLayoutEffect(() => fitQuestion(lines.current));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- on a Stage of another size the same words have other lines
+  useLayoutEffect(() => {
+    const layer = row.current?.parentElement;
+    return layer ? observeResize(layer, () => fitQuestion(lines.current)) : undefined;
+  }, []);
+
+  const moveTo = (box: DOMRect, x: number, y: number) => {
+    const layer = row.current?.parentElement;
+    if (!layer) return;
+    const area = areaOf(layer);
+    const by = within(area, box, x, y);
+    const limit = Math.min(
+      area.width,
+      props.width * Number.parseFloat(getComputedStyle(layer).fontSize),
+    );
+    const left = box.left + by.x + (isRightToLeft ? box.width - limit : 0);
+    onMove({
+      left: (left - area.left) / area.width,
+      bottom: (area.bottom - box.bottom - by.y) / area.height,
+    });
+  };
+  const endDrag = (event: PointerEvent<HTMLDivElement>, isMeant: boolean) => {
+    const current = drag.current;
+    if (current?.id !== event.pointerId) return;
+    drag.current = null;
+    setHeld(false);
+    const box = event.currentTarget;
+    const at = box.getBoundingClientRect();
+    box.style.removeProperty("translate");
+    box.style.removeProperty("will-change");
+    if (current.moved && isMeant) moveTo(at, 0, 0);
+  };
+
+  return (
+    <div
+      ref={row}
+      dir={isRightToLeft ? "rtl" : "ltr"}
+      className="flex before:shrink before:basis-[calc(var(--left))] rtl:before:basis-[calc(100%-var(--width)-(var(--left)))]"
+    >
+      {isSilent(shown) ? null : (
+        <div
+          data-live-voice-captions-box
+          role="group"
+          aria-label={gt`What is being said`}
+          aria-description={gt`Drag it or press the arrow keys to move it. Double-click to move it back.`}
+          aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
+          tabIndex={0}
+          className="pointer-events-auto max-w-(--width) shrink-0 cursor-grab touch-none border border-foreground/20 bg-background text-foreground shadow-lg outline-none transition-opacity duration-200 select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing motion-reduce:transition-none starting:opacity-0"
+          // Only for the keyboard: a click leaves the focus where the user works.
+          onMouseDown={(event) => event.preventDefault()}
+          onFocus={() => setHeld(true)}
+          onBlur={() => setHeld(false)}
+          onPointerDown={(event) => {
+            if (event.button !== 0 || drag.current) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            drag.current = {
+              id: event.pointerId,
+              x: event.clientX,
+              y: event.clientY,
+              moved: false,
+            };
+            setHeld(true);
+          }}
+          onPointerMove={(event) => {
+            const current = drag.current;
+            const layer = row.current?.parentElement;
+            if (current?.id !== event.pointerId || !layer) return;
+            const [x, y] = [event.clientX - current.x, event.clientY - current.y];
+            if (!current.moved && Math.hypot(x, y) < DRAG_PX) return;
+            current.moved = true;
+            const { style } = event.currentTarget;
+            // Moved by the compositor: nothing below it is laid out or painted again.
+            style.willChange = "translate";
+            style.translate = "none";
+            const by = within(areaOf(layer), event.currentTarget.getBoundingClientRect(), x, y);
+            style.translate = `${by.x}px ${by.y}px`;
+          }}
+          onPointerUp={(event) => endDrag(event, true)}
+          onLostPointerCapture={(event) => endDrag(event, true)}
+          onPointerCancel={(event) => endDrag(event, false)}
+          onDoubleClick={() => onMove(null)}
+          onKeyDown={(event) => {
+            const arrow = ARROWS[event.key];
+            const layer = row.current?.parentElement;
+            if (!arrow || !layer) return;
+            event.preventDefault();
+            const [x, y] = arrow;
+            moveTo(
+              event.currentTarget.getBoundingClientRect(),
+              x * ARROW_STEP * layer.clientWidth,
+              y * ARROW_STEP * layer.clientHeight,
+            );
+          }}
+        >
+          {/* From the bottom up, so that only the last lines of a long text are in view. */}
+          <div ref={lines} className={cn("flex flex-col-reverse overflow-hidden", props.lines)}>
+            {user === "" ? null : (
+              <p
+                data-question
+                dir={textDirection(user)}
+                className="order-1 shrink-0 wrap-break-word text-muted-foreground"
+              >
+                {user}
+              </p>
+            )}
+            {reply === "" ? null : (
+              <p dir={textDirection(reply)} className="shrink-0 wrap-break-word">
+                {reply}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function useLiveVoiceCaptionsSizeLabels(): Record<LiveVoiceCaptionsSize, string> {
+  const gt = useGT();
+  return {
+    off: gt({ context: "no captions of a voice call" })`Off`,
+    normal: gt({ context: "size of the captions of a voice call" })`Normal`,
+    large: gt({ context: "size of the captions of a voice call" })`Large`,
+    very_large: gt({ context: "size of the captions of a voice call" })`Very large`,
+  };
+}
+
+/** Only for where the Stage hides the chat. The chat has the words themselves. */
+export function LiveVoiceCaptionsButton() {
+  const gt = useGT();
+  const size = useLiveVoiceCaptionsSize();
+  const [place, setPlace] = useLiveVoiceCaptionsPlace();
+  const labels = useLiveVoiceCaptionsSizeLabels();
+  return (
+    <Menu>
+      <SharedTooltipTrigger
+        render={
+          <MenuTrigger
+            render={
+              <Button type="button" variant="ghost" size="icon-sm" aria-label={gt`Captions`} />
+            }
+          />
+        }
+        label={gt`Captions`}
+      >
+        {size === "off" ? <CaptionsOffIcon /> : <CaptionsIcon />}
+      </SharedTooltipTrigger>
+      <MenuPopup side="top">
+        <MenuRadioGroup value={size} onValueChange={setLiveVoiceCaptionsSize}>
+          {LiveVoiceCaptionsSize.literals.map((value) => (
+            <MenuRadioItem key={value} value={value} closeOnClick>
+              {labels[value]}
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+        <MenuSeparator />
+        <MenuItem disabled={place === null} onClick={() => setPlace(null)}>
+          {gt({ context: "captions the user has moved, to the bottom center" })`Move back`}
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
   );
 }

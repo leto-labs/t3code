@@ -3,7 +3,6 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import {
-  CaptionsIcon,
   EarIcon,
   EarOffIcon,
   EllipsisIcon,
@@ -31,7 +30,6 @@ import { cn } from "~/lib/utils";
 import { Button, type ButtonSize, type ButtonVariant } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
-import { useLargeLiveVoiceCaptions } from "./LiveVoiceCaptions";
 import { VOICE_LEVEL_PILL_METER } from "./VoiceInputPill";
 import { VoiceLevelLine } from "./VoiceLevelLine";
 import "./LiveVoiceControls.css";
@@ -351,17 +349,6 @@ export function LiveVoicePill(props: {
  * that were meant for Hold.
  */
 export const LIVE_VOICE_TOUCH_GAP = "pointer-coarse:gap-3 pointer-coarse:sm:gap-4";
-
-/** Only for where the Stage hides the chat, which has no captions. */
-export function LargeCaptionsButton() {
-  const gt = useGT();
-  const [isLarge, setLarge] = useLargeLiveVoiceCaptions();
-  return (
-    <VoiceButton label={gt`Large captions`} pressed={isLarge} onClick={() => setLarge(!isLarge)}>
-      <CaptionsIcon />
-    </VoiceButton>
-  );
-}
 
 /** Hold and End, where dictation has its Stop, and what to mute: the user, or a streaming call. */
 export function LiveVoiceCallControls(props: {
