@@ -494,6 +494,7 @@ it.effect("zooms only the named pane from its own size and never guesses a targe
     means({ viewport_action: "zoom_in" });
     const all = (yield* decide("Zoom in")).decision;
     if (all?.kind !== "stage") throw new Error("Expected a Stage decision.");
+    expect(all.confirmation).toBe("Both panes are larger.");
     yield* all.apply;
     const together = yield* stage.get(threadId);
     expect(together.scale).toBe(1.25);

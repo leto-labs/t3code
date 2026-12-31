@@ -459,6 +459,10 @@ const viewportChoices = (
     : page
       ? ["the page", "The page"]
       : ["the diagram", "The diagram"];
+  const zoomed =
+    panes.length < 2 || screen.sheet
+      ? `${sized} is`
+      : `${panes.length === 2 ? "Both" : "All"} panes are`;
   const targets = zoomPanes(shown, screen);
   // At normal Stage size, clearing the sole override and resetting that pane have one result.
   const onlyReset =
@@ -496,7 +500,7 @@ const viewportChoices = (
       return {
         value,
         description,
-        confirmation: `${name ? `Pane ${name}` : sized} is ${change}.`,
+        confirmation: `${name ? `Pane ${name} is` : zoomed} ${change}.`,
         summary: reset
           ? `Reset zoom${name ? ` in pane ${name}` : ""} to 100%.`
           : `Zoomed${name ? ` pane ${name}` : ""} to ${Math.round(scale * 100)}%.`,
