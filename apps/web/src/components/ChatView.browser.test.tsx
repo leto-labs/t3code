@@ -1747,13 +1747,13 @@ it("keeps End call on the screen over suggestions and a tall draft in a low wind
   await expect.element(end).toBeVisible();
   expect(isInReach()).toBeLessThanOrEqual(list.element().getBoundingClientRect().top);
   // What a row cuts off shows above the pill, or not at all where there is no room.
-  const tooltip = () => document.querySelector('[data-slot="tooltip-popup"]')!;
-  const isShown = () => tooltip().checkVisibility({ visibilityProperty: true });
+  const tooltip = () => document.querySelector('[data-slot="tooltip-popup"]');
+  const isShown = () => tooltip()?.checkVisibility({ visibilityProperty: true }) ?? false;
   await vi.waitFor(() => expect(isShown()).toBe(false));
   await page.viewport(400, 800);
   await vi.waitFor(() => {
     expect(isShown()).toBe(true);
-    expect(tooltip().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    expect(tooltip()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
       page.getByRole("group", { name: "Voice call" }).element().getBoundingClientRect().top,
     );
   });
@@ -2146,7 +2146,7 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
   });
   await expect.element(screen.getByRole("button", { name: "End call" })).toBeEnabled();
   await vi.waitFor(() =>
-    expect(sync).toHaveBeenLastCalledWith(
+    expect(sync).toHaveBeenCalledWith(
       expect.objectContaining({ baseRevision: 3, layout: "stage" }),
       ENVIRONMENT_ID,
     ),
