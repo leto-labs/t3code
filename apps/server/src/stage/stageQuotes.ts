@@ -1,4 +1,4 @@
-import type { StageMark } from "@t3tools/contracts/stage";
+import type { StageLineRange, StageMark } from "@t3tools/contracts/stage";
 
 export interface StageQuoteRequest {
   readonly text: string;
@@ -50,6 +50,24 @@ function startOf({ text, lineCount, starts }: QuotableFile, line: number): numbe
   let at = starts[Math.floor((line - 1) / INDEX_STEP)]!;
   for (let left = (line - 1) % INDEX_STEP; left > 0; left--) at = text.indexOf("\n", at) + 1;
   return at;
+}
+
+/** Numbered boundaries, with the first line outside the highlight kept separate. */
+export function previewRange(
+  file: QuotableFile,
+  { startLine, endLine }: StageLineRange,
+  width = 60,
+) {
+  const line = (number: number) => {
+    if (number > file.lineCount) return `${number} (past EOF)`;
+    const from = startOf(file, number);
+    const to = startOf(file, number + 1);
+    const text = file.text.slice(from, to).trim();
+    return `${number} ${text.length > width ? text.slice(0, width).toWellFormed() + "…" : text}`;
+  };
+  const last = endLine === startLine ? "" : ` … ${line(endLine)}`;
+  const next = endLine < file.lineCount ? ` | next ${line(endLine + 1)}` : "";
+  return line(startLine) + last + next;
 }
 
 function lineAt({ text, starts }: QuotableFile, offset: number): number {

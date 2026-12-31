@@ -14,6 +14,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { StageLineRange } from "@t3tools/contracts/stage";
 import * as SecretRequest from "@t3tools/contracts/secretRequest";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
 import { DeviceOperationError, DeviceSummary } from "@t3tools/contracts/device";
@@ -70,6 +71,7 @@ import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import { indexFile, previewRange } from "../../apps/server/src/stage/stageQuotes.ts";
 import { VOICE_HANDOFF_CONTEXT } from "../../apps/server/src/voice/liveVoiceContext.ts";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import {
@@ -512,6 +514,7 @@ const ToolUse = Schema.Struct({
 });
 const isToolUse = Schema.is(ToolUse);
 const isText = Schema.is(Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }));
+const isStageLineRange = Schema.is(StageLineRange);
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const Count = Schema.optional(Schema.NullOr(Schema.Number));
@@ -1438,10 +1441,24 @@ export const buildMessages = (sample: Sample) => {
     // One call per step, as most real turns run them.
     for (const { id, name, input, result, tool, prior } of calls) {
       push("assistant", { type: "tool_use", id, name, input });
-      const replayed =
+      let replayed =
         normalizeToolName(tool.name) === "orchestrator_capabilities"
           ? capabilities(sample, result)
           : (sample.priorResults.get(prior) ?? result);
+      const files = testCase.setup.world?.files;
+      if (
+        normalizeToolName(tool.name) === "t3_stage_show" &&
+        isRecord(files) &&
+        isRecord(replayed) &&
+        isRecord(input) &&
+        typeof input.path === "string" &&
+        input.text === undefined &&
+        isStageLineRange(input)
+      ) {
+        const source = files[input.path];
+        if (typeof source === "string")
+          replayed = { ...replayed, highlightPreview: [previewRange(indexFile(source), input)] };
+      }
       const answer = toolResult(id, replayed);
       const failed = sample.priorErrors.has(prior) || FAILED_OUTPUT.test(valueText(replayed));
       push("user", failed ? { ...answer, is_error: true } : answer);

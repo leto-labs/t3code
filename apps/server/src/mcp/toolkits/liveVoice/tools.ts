@@ -12,6 +12,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as StageService from "../../../stage/StageService.ts";
 import * as LiveVoiceService from "../../../voice/LiveVoiceService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
@@ -75,7 +76,11 @@ const PresentTool = Tool.make("t3_live_voice_present", {
     ),
     resume: LiveVoicePresentInput.fields.resume,
   }),
-  success: LiveVoicePresentResult,
+  dependencies: [...shared.dependencies, StageService.StageService],
+  success: Schema.Struct({
+    ...LiveVoicePresentResult.fields,
+    highlightPreview: Schema.optional(Schema.Array(Schema.String)),
+  }),
 })
   .annotate(Tool.Title, "Present on the voice call")
   .annotate(Tool.Readonly, true)

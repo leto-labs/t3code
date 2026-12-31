@@ -179,6 +179,7 @@ const StageShowTool = Tool.make("t3_stage_show", {
     viewportPending: Schema.optional(Schema.Boolean),
     visibleLines: StagePaneViewport.fields.visibleLines,
     visibleRows: StagePaneViewport.fields.visibleRows,
+    highlightPreview: Schema.optional(Schema.Array(Schema.String)),
     missingHighlights: Schema.optional(Schema.Array(StageLineRange)),
     partiallyVisibleHighlights: Schema.optional(Schema.Array(StageLineRange)),
   }),

@@ -4594,6 +4594,43 @@ it.live("shares the thread across engines and refuses a rejoin without taking ov
   }).pipe(Effect.scoped),
 );
 
+it.effect("previews code by step and pane as the presentation starts", () =>
+  Effect.gen(function* () {
+    const { presentViaTool, open, hearing, hears, turns } = yield* makeHarness;
+    yield* open();
+    yield* hears(yield* Queue.take(hearing), "Give me the tour.");
+    yield* Queue.take(turns);
+    const snippet = {
+      kind: "snippet",
+      title: "Row",
+      language: "rust",
+      source: "struct Row {\n  id: u64,\n}",
+    };
+    const result = yield* presentViaTool({
+      steps: [
+        {
+          say: "A row.",
+          stage: {
+            show: [
+              { ...snippet, pane: 1, startLine: 1, endLine: 2 },
+              { ...snippet, title: "Key", source: "type Key = u64;", pane: 2, startLine: 1 },
+            ],
+          },
+        },
+        { say: "The last line.", stage: { show: { ...snippet, pane: 1, startLine: 3 } } },
+      ],
+    });
+    expect(result.structuredContent).toMatchObject({
+      status: "presenting",
+      highlightPreview: [
+        "step 1 pane 1: 1 struct Row { … 2 id: u64, | next 3 }",
+        "step 1 pane 2: 1 type Key = u64;",
+        "step 2 pane 1: 3 }",
+      ],
+    });
+  }).pipe(Effect.scoped),
+);
+
 it.live("keeps appended Stage cues paused after barge-in until the agent resumes", () => {
   const records: Array<Record<string, unknown>> = [];
   const logger = Logger.make(({ message }) => {

@@ -1636,6 +1636,17 @@ the steps using Mermaid highlights or a change of item, never a page timer.
 - **WHEN** a turn presents a diagram, then some of its nodes, then lines of a file
 - **THEN** each visual appears as the call begins to speak about it
 
+### Requirement: checking presentation highlights
+
+The presentation tool MUST give compact Stage line previews for new steps with file or snippet ranges,
+identifying the step and any requested pane. It MAY limit the number of ranges per item. Playback MUST
+start without waiting for previews.
+
+#### Scenario: code in two panes
+
+- **WHEN** the first step highlights two snippets and the second highlights the first snippet again
+- **THEN** one answer identifies both panes in step one and the new range in step two
+
 ### Requirement: a step the Stage cannot show
 
 A step whose Stage change fails MUST still be said, without the changes that follow the failed one. Closing a

@@ -980,6 +980,18 @@ it.effect("marks the one place in a file that holds a quote, or says how to name
         "}",
       ].join("\r\n"),
     );
+    expect(
+      yield* stage.previewHighlights(quoting, {
+        ...file("sum.rs"),
+        startLine: 1,
+        endLine: 3,
+        highlights: [{ startLine: 2, endLine: 3 }, { startLine: 10 }],
+      }),
+    ).toEqual({
+      highlightPreview: ["1 fn push(&mut self) { … 3 self.len += 1; | next 4 }", "10 }"],
+    });
+    for (const path of ["link.rs", "gone.rs", outside])
+      expect(yield* stage.previewHighlights(quoting, { ...file(path), startLine: 1 })).toEqual({});
     type Input = Partial<Extract<StageService.StageShowInput, { kind: "file" }>>;
     const show = (input: Input, path = "sum.rs") =>
       stage

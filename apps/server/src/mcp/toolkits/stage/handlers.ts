@@ -1,3 +1,4 @@
+import type { StageCueShow } from "@t3tools/contracts/liveVoice";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   STAGE_CHAT_WIDTH_PCT,
@@ -105,7 +106,7 @@ const change = Effect.fn("StageToolkit.change")(
       threadId: StageSnapshot["threadId"],
       notes: string[],
     ) => Effect.Effect<StageSnapshot, StageService.StageError | OrchestratorMcpFailure, R>,
-    options?: { requested?: StageArrangement; observe?: boolean },
+    options?: { requested?: StageArrangement; observe?: boolean; show?: StageCueShow },
   ) {
     const scope = yield* McpInvocationContext.McpInvocationContext;
     const { thread } = yield* McpInvocationContext.requireThreadScope(scope, tool);
@@ -122,6 +123,7 @@ const change = Effect.fn("StageToolkit.change")(
           });
     return {
       ...(yield* summarizeShown(stage, snapshot)),
+      ...(options?.show && (yield* stage.previewHighlights(thread.threadId, options.show))),
       ...((observe || viewport) && showFeedback(snapshot, viewport)),
       ...(yield* sidebarFeedback(stage, snapshot)),
       ...(requested && {
@@ -208,7 +210,7 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
           ? Effect.fail(invalid(input))
           : stage.show(threadId, input);
       },
-      { observe },
+      { observe, show: request },
     ),
   ),
   t3_stage_layout: McpToolAccess.actsAsCaller(({ pane, swapPanes, ...arrangement }) =>

@@ -178,6 +178,37 @@ const call = Effect.fnUntraced(function* (
     : result.structuredContent;
 });
 
+it.effect("shows the boundaries of each new highlight even without a viewport", () =>
+  Effect.gen(function* () {
+    const snippet = {
+      kind: "snippet",
+      title: "Record",
+      language: "rust",
+      source: "struct Row {\r\n    id: u64,\r\n}\r\n\r\nfn save() {}",
+    };
+    expect(
+      yield* call("t3_stage_show", {
+        ...snippet,
+        startLine: 1,
+        endLine: 2,
+        highlights: [{ startLine: 5 }],
+      }),
+    ).toMatchObject({
+      highlightPreview: ["1 struct Row { … 2 id: u64, | next 3 }", "5 fn save() {}"],
+    });
+    expect(yield* call("t3_stage_show", { ...snippet, scrollToLine: 2 })).not.toHaveProperty(
+      "highlightPreview",
+    );
+    expect(
+      yield* call("t3_stage_show", {
+        ...snippet,
+        source: "x".repeat(1_000),
+        startLine: 1,
+      }),
+    ).toMatchObject({ highlightPreview: [`1 ${"x".repeat(60)}…`] });
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect(
   "observes only the requested arrangement and bounds the wait for a workspace viewer",
   () =>

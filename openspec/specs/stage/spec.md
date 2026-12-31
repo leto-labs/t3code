@@ -436,6 +436,18 @@ nor a scroll MUST clear its highlight.
 - **WHEN** the user has scrolled away and the agent scrolls to the same line once more
 - **THEN** the line is brought into view again
 
+### Requirement: checking a line highlight
+
+When an agent sets line ranges in a file or snippet, the show tool MUST return short, numbered excerpts
+of the first and last lines of each merged range and the next line if present. It MAY omit previews
+when the source is large, slow or unavailable. It MUST NOT read outside the workspace or fail the
+show to provide a preview.
+
+#### Scenario: a closing brace is missing
+
+- **WHEN** an agent highlights lines 14 through 17 of a small struct that ends on line 18
+- **THEN** the answer shows lines 14 and 17 and identifies line 18 as outside the highlight
+
 ### Requirement: highlighting quoted code
 
 An agent MUST be able to highlight code by quoting it, alone or in a list with line ranges. The server

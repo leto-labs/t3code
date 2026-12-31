@@ -1,4 +1,5 @@
 import { ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import type { LiveVoicePresentInput, StageCueShow } from "@t3tools/contracts/liveVoice";
 import {
   STAGE_CHAT_WIDTH_PCT,
   STAGE_MAX_HIGHLIGHTS,
@@ -43,7 +44,14 @@ import * as HtmlRenderOwners from "../htmlRender/HtmlRenderOwners.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import { findQuote, indexFile, type StageQuoteRequest } from "./stageQuotes.ts";
+import { stageShowInput } from "./stageCue.ts";
+import {
+  findQuote,
+  indexFile,
+  previewRange,
+  type QuotableFile,
+  type StageQuoteRequest,
+} from "./stageQuotes.ts";
 import {
   arrange,
   closeAll,
@@ -335,6 +343,10 @@ export class StageService extends Context.Service<
     readonly history: (threadId: ThreadId) => Effect.Effect<ReadonlyMap<string, StageItemHistory>>;
     /** The current snapshot, then every change. What `client` reports from a call ends with it. */
     readonly subscribe: (threadId: ThreadId, client?: StageClient) => Stream.Stream<StageSnapshot>;
+    readonly previewHighlights: (
+      threadId: ThreadId,
+      request: StageCueShow | LiveVoicePresentInput,
+    ) => Effect.Effect<{ highlightPreview?: readonly string[] }>;
     readonly show: (threadId: ThreadId, input: StageShowInput) => Mutation;
     /** Each `sidebarVisible` is a new request, even for what was asked before. */
     readonly setLayout: (
@@ -407,6 +419,13 @@ const requestedMarks = (
     ? highlights
     : [{ startLine, endLine, text }, ...highlights];
 };
+
+const requestedLines = (marks: readonly StageMarkRequest[]) =>
+  marks.flatMap(({ startLine, endLine, text }) =>
+    text === undefined && startLine !== undefined
+      ? [{ startLine, endLine: endLine ?? startLine }]
+      : [],
+  );
 
 const diagramsOf = ({ panes }: StageSnapshot) =>
   panes.flatMap(({ items }) => items).filter((item) => item.kind === "diagram");
@@ -626,11 +645,12 @@ const make = Effect.gen(function* () {
     return { root, fromRoot };
   });
 
-  /** The text of a file in the workspace, for `findQuote`. Links that lead out of it are not followed. */
-  const readForQuote = Effect.fn("StageService.readForQuote")(function* (
+  /** The text of a file in the workspace. Links that lead out of it are not followed. */
+  const readSource = Effect.fn("StageService.readSource")(function* (
     threadId: ThreadId,
     workspaceRoot: string,
     relativePath: string,
+    maxBytes = QUOTE_FILE_MAX_BYTES,
   ) {
     const failed = (reason: "unreadable" | "too-large", cause?: unknown) =>
       new StageQuoteError({
@@ -649,12 +669,57 @@ const make = Effect.gen(function* () {
         return yield* new StagePathError({ threadId, reason: "outside-workspace" });
       const { type, size } = yield* fileSystem.stat(target);
       if (type !== "File") return yield* failed("unreadable");
-      if (size > QUOTE_FILE_MAX_BYTES) return yield* failed("too-large");
+      if (size > maxBytes) return yield* failed("too-large");
       return yield* fileSystem.readFileString(target);
     }).pipe(
       Effect.catchTags({ PlatformError: (cause) => Effect.fail(failed("unreadable", cause)) }),
     );
   });
+
+  // Quoted marks already give the agent the exact text. Only line numbers need a cross-check.
+  const previewHighlights: StageService["Service"]["previewHighlights"] = Effect.fn(
+    "StageService.previewHighlights",
+  )(
+    function* (threadId, request) {
+      const single = "kind" in request;
+      const steps = single ? [{ stage: { show: request } }] : (request.steps ?? []);
+      const files = new Map<string, QuotableFile | undefined>();
+      const workspace = yield* Effect.cached(openThread(threadId));
+      const load = Effect.fnUntraced(
+        function* (path: string) {
+          const { root, fromRoot } = yield* workspace;
+          const relative = yield* fromRoot(path);
+          const item = findItem(current(threadId), stageItemId({ kind: "file", path: relative }));
+          const source =
+            item?.kind === "file" && item.snippet
+              ? item.snippet.source
+              : yield* readSource(threadId, yield* root, relative, 512 * 1024);
+          return indexFile(source);
+        },
+        Effect.orElseSucceed(() => undefined),
+      );
+      const highlightPreview: string[] = [];
+      for (const [index, { stage }] of steps.entries()) {
+        for (const show of [stage?.show ?? []].flat()) {
+          const input = stageShowInput(show);
+          if (typeof input === "string" || input.kind !== "file") continue;
+          const ranges = mergeRanges(requestedLines(requestedMarks(input)));
+          if (!ranges.length) continue;
+          if (input.snippet) files.set(input.path, indexFile(input.snippet.source));
+          else if (!files.has(input.path)) files.set(input.path, yield* load(input.path));
+          const file = files.get(input.path);
+          if (!file) continue;
+          const pane = show.pane === undefined ? "" : ` pane ${show.pane}`;
+          const prefix = single ? "" : `step ${index + 1}${pane}: `;
+          for (const range of single ? ranges : ranges.slice(0, 2))
+            highlightPreview.push(prefix + previewRange(file, range, single ? 60 : 24));
+        }
+      }
+      return highlightPreview.length ? { highlightPreview } : {};
+    },
+    Effect.timeoutOption("100 millis"),
+    Effect.map(Option.getOrElse(() => ({}))),
+  );
 
   /** The marks a request names by the text they hold. */
   const quotedMarks = Effect.fn("StageService.quotedMarks")(function* (
@@ -666,7 +731,7 @@ const make = Effect.gen(function* () {
   ) {
     if (requests.some(({ startLine = 1, endLine = startLine }) => endLine < startLine))
       return yield* new StageLinesError({ threadId, reason: "end-before-start" });
-    const file = indexFile(source ?? (yield* readForQuote(threadId, root, relativePath)));
+    const file = indexFile(source ?? (yield* readSource(threadId, root, relativePath)));
     return yield* Effect.forEach(requests, (request) => {
       const match = findQuote(file, request);
       if (match._tag === "Found") return Effect.succeed(match.mark);
@@ -781,9 +846,7 @@ const make = Effect.gen(function* () {
     }
     const { kind, label, scrollToLine, dimOthers } = input;
     const lines = requestedMarks(input).filter((mark) => !isQuoteRequest(mark));
-    const requested = lines.flatMap(({ startLine, endLine }) =>
-      startLine === undefined ? [] : [{ startLine, endLine: endLine ?? startLine }],
-    );
+    const requested = requestedLines(lines);
     if (
       requested.length < lines.length ||
       (requested.length === 0 && quotes.length === 0 && label !== undefined)
@@ -1282,6 +1345,7 @@ const make = Effect.gen(function* () {
     history,
     subscribe,
     show,
+    previewHighlights,
     setLayout,
     close,
     highlight,
