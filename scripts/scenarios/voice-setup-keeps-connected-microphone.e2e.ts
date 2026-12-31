@@ -105,7 +105,7 @@ test(
 
     await t3.open(thread);
     const threadPath = new URL(await browser.url()).pathname;
-    const voice = screen.getByRole("button", "Start voice input");
+    const voice = screen.getByRole("button", "Dictate");
     await voice.tap();
     const destination = screen.getByRole("combobox", "Transcribe with");
     await destination.tap();

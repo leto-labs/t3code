@@ -153,6 +153,8 @@ export function useVoiceInputController(input: {
     draftHadText: owns && global.draftHadText,
     rawAudio: owns && global.rawAudio,
     isBusy,
+    /** This draft or another one is using the microphone. */
+    isRecordingAnywhere: global.isBusy,
     freezesEditor: isBusy && (!input.readResetGeneration || sendPending),
     canApplySuggestion: () =>
       !latestInput.current.disabled &&

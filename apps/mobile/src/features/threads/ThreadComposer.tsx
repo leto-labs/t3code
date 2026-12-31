@@ -1404,10 +1404,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     config={props.serverConfig}
                     handoffConfig={liveVoiceHandoffConfig}
                     shownRuntimeMode={shownRuntimeMode}
-                    disabled={
-                      composerLocked ||
-                      !props.canOperateThread ||
+                    disabled={composerLocked}
+                    unavailableReason={
                       props.connectionState !== "connected"
+                        ? gt`Not connected`
+                        : !props.canOperateThread
+                          ? gt`You can't start calls in this environment`
+                          : voiceInput.isRecordingAnywhere
+                            ? gt`Finish the recording before starting a call`
+                            : null
                     }
                     large={usesLargeControls}
                   />

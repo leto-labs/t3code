@@ -288,6 +288,8 @@ export function ComposerActionButton(props: {
   readonly size?: "regular" | "large";
   readonly accessibilityLabel: string;
   readonly disabled?: boolean;
+  /** Dims the button like `disabled`, but it can still be pressed to say why. */
+  readonly unavailableReason?: string | undefined;
   readonly icon: ComponentProps<typeof SymbolView>["name"];
   readonly onPress: () => void;
   readonly variant?: "primary" | "danger" | "neutral";
@@ -297,12 +299,15 @@ export function ComposerActionButton(props: {
 }) {
   const { scale, smallIconSize } = useAndroidControlSizing();
   const circleSize = Math.round((props.size === "large" ? 44 : 30) * scale);
-  const fadeIcon = props.disabled === true && props.variant !== "danger";
+  const fadeIcon =
+    (props.disabled === true || props.unavailableReason !== undefined) &&
+    props.variant !== "danger";
   return (
     <Pressable
       accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
-      accessibilityState={{ disabled: props.disabled }}
+      accessibilityHint={props.unavailableReason}
+      accessibilityState={{ disabled: props.disabled || props.unavailableReason !== undefined }}
       className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
       style={props.size === "large" ? { width: 62 } : undefined}
       disabled={props.disabled}

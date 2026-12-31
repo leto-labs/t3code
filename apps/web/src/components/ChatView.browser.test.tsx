@@ -680,7 +680,7 @@ it("keeps live calls and composer recordings from starting over each other", asy
   const editor = screen.getByTestId("composer-editor");
   await expect.element(mic).toBeEnabled();
   await expect.element(call).toBeEnabled();
-  // One quiet pair: the call right before the mic, right before Send.
+  // The call, then the mic, right before Send.
   const send = screen.getByRole("button", { name: "Submit message" });
   await expect.element(send).toBeVisible();
   const footer = send.element().closest('[data-chat-composer-actions="right"]')!;
@@ -689,7 +689,6 @@ it("keeps live calls and composer recordings from starting over each other", asy
     mic.element(),
     send.element(),
   ]);
-  expect(call.element().className).toBe(mic.element().className);
   await userEvent.click(editor);
   const pressDictation = () => {
     const mac = /Mac/i.test(navigator.platform);
@@ -720,11 +719,11 @@ it("keeps live calls and composer recordings from starting over each other", asy
   try {
     await expect.element(screen.getByRole("button", { name: "Stop voice input" })).toBeVisible();
     expect(microphone).toHaveBeenCalledOnce();
-    const blockedCall = screen.getByRole("button", {
-      name: "Finish the recording before starting a call",
-    });
-    await expect.element(blockedCall).toBeDisabled();
-    (blockedCall.element() as HTMLButtonElement).click();
+    await expect
+      .element(call)
+      .toHaveAccessibleDescription("Finish the recording before starting a call");
+    await expect.element(call).toHaveAttribute("aria-disabled", "true");
+    (call.element() as HTMLButtonElement).click();
     expect(startCall).not.toHaveBeenCalled();
   } finally {
     await userEvent.keyboard("{Escape}");
@@ -2449,13 +2448,13 @@ it.each([
     await expect.element(screen.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
     await expect.element(screen.getByTestId("composer-editor")).toBeVisible();
     const call = screen.getByRole("button", { name: "Start call" });
-    const signIn = screen.getByRole("button", {
-      name: "Sign in to Codex in Settings to start a call",
-    });
-    if (offer === "a call") await expect.element(call).toBeEnabled();
-    else await expect.element(call).not.toBeInTheDocument();
-    if (offer === "a sign-in") await expect.element(signIn).toBeDisabled();
-    else await expect.element(signIn).not.toBeInTheDocument();
+    if (offer === "a call") await expect.element(call).not.toHaveAttribute("aria-disabled");
+    else if (offer === "a sign-in") {
+      await expect.element(call).toHaveAttribute("aria-disabled", "true");
+      await expect
+        .element(call)
+        .toHaveAccessibleDescription("Sign in to Codex in Settings to start a call");
+    } else await expect.element(call).not.toBeInTheDocument();
   },
 );
 

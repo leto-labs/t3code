@@ -354,9 +354,21 @@ reconnect, and the call's state MUST name it.
 - **WHEN** a call starts on a Codex Auto pool
 - **THEN** the call's state names the account the pool picked
 
+### Requirement: dictation and Call in the composer
+
+The composer MUST offer Call beside the dictation microphone, as bright as it while both can be used. The
+microphone MUST stay bare. Call MUST have a neutral shape of its own, quieter than Send: a pill with its
+name on web and desktop, without the name in a narrow composer, and a circle on Android. Either MUST be
+dimmed only while it cannot be used, and MUST then say why. During a call, dictation MUST NOT be shown. An
+empty Send MUST NOT turn into Call.
+
+#### Scenario: a recording runs
+
+- **WHEN** the user dictates or records audio
+- **THEN** Call is dimmed and tells the user to finish the recording first
+
 ### Requirement: call controls
 
-The composer MUST offer Call just before the dictation microphone in the same quiet style.
 During a call, Hold and End MUST replace dictation, also in the collapsed composer of a phone. The
 capsule above the composer MUST show connection state or what the call is doing. A held call MUST have
 one On hold button that resumes it, including on Android. Handoffs MUST appear only there and as the

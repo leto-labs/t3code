@@ -44,11 +44,14 @@ function VoiceButton(props: {
   readonly variant?: ButtonVariant;
   readonly size?: ButtonSize;
   readonly disabled?: boolean;
+  /** Dims the button and says why in its tooltip, which a natively disabled one never opens. */
+  readonly unavailableReason?: string | null;
   /** Only for a button that stays on until it is pressed again. */
   readonly pressed?: boolean;
   readonly onClick: () => void;
   readonly children: ReactNode;
 }) {
+  const unavailableReason = props.unavailableReason ?? undefined;
   return (
     <SharedTooltipTrigger
       render={
@@ -57,11 +60,13 @@ function VoiceButton(props: {
           variant={props.variant ?? "ghost"}
           size={props.size ?? "icon-sm"}
           aria-label={props.label}
+          aria-description={unavailableReason}
           disabled={props.disabled}
+          aria-disabled={unavailableReason !== undefined || undefined}
           aria-pressed={props.pressed}
           data-pressed={props.pressed ? "" : undefined}
           onPointerDown={(event) => event.preventDefault()}
-          onClick={props.onClick}
+          onClick={unavailableReason === undefined ? props.onClick : undefined}
           className="shrink-0"
         />
       }
@@ -84,11 +89,13 @@ export interface LiveVoiceStartButtonProps {
   readonly handoffConfig: LiveVoiceHandoffConfig;
   /** Null when a call can start. */
   readonly unavailableReason: string | null;
+  /** Only the symbol, where the word does not fit. */
+  readonly compact: boolean;
   /** Launches a draft's thread the way its first message would. */
   readonly onEnsureThread: (() => Promise<void>) | undefined;
 }
 
-/** Starts a call. It sits beside the dictation mic and looks like it. */
+/** Starts a call. A pill with its name tells it from the bare dictation mic beside it. */
 export const LiveVoiceStartButton = memo(function LiveVoiceStartButton(
   props: LiveVoiceStartButtonProps,
 ) {
@@ -104,12 +111,16 @@ export const LiveVoiceStartButton = memo(function LiveVoiceStartButton(
   };
   return (
     <VoiceButton
-      label={props.unavailableReason ?? gt`Start call`}
-      {...(props.unavailableReason === null ? { hint: gt`Handoffs use composer settings` } : {})}
-      disabled={props.unavailableReason !== null}
+      label={gt`Start call`}
+      hint={props.unavailableReason ?? gt`Handoffs use composer settings`}
+      variant="secondary"
+      size={props.compact ? "icon-sm-pill" : "sm-pill"}
+      unavailableReason={props.unavailableReason}
       onClick={startCall}
     >
-      <PhoneIcon />
+      {/* As bright as the mic's symbol. */}
+      <PhoneIcon className="text-muted-foreground" />
+      {props.compact ? null : gt({ context: "verb, starts a voice call" })`Call`}
     </VoiceButton>
   );
 });

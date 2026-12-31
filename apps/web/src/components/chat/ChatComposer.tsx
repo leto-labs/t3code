@@ -1492,6 +1492,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const [isDragOverComposer, setIsDragOverComposer] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
+  const [isCallButtonCompact, setIsCallButtonCompact] = useState(false);
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
   const isMobileViewport = useMediaQuery("max-sm");
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
@@ -2080,6 +2081,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         shouldUseCompactComposerFooter(composerFormWidth, options) &&
           shouldUseCompactComposerPrimaryActions(composerFormWidth, options),
       );
+      // No width while the Stage hides the chat and shows the button in its own strip.
+      setIsCallButtonCompact(
+        composerFormWidth > 0 && shouldUseCompactComposerFooter(composerFormWidth),
+      );
     };
 
     measureCompactLayouts();
@@ -2651,6 +2656,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const startSetupRecording = useStableCallback(() => void speechInput.setup.startRecording());
   // Another draft's recording dims this mic in place, so the footer keeps its width.
   const showMic = speechInput.available || speechDownload || speechInput.busyElsewhere;
+  const dictationDisabledReason = !canOperateThread
+    ? gt`You can't dictate in this environment`
+    : environmentUnavailable !== null
+      ? gt`Not connected`
+      : projectSelectionRequired
+        ? gt`Choose a project to dictate`
+        : speechInput.busyElsewhere
+          ? gt`Finish the other recording to dictate`
+          : gt`Answer the agent's request to dictate`;
   const speechControls =
     showMic || speechInput.state.phase === "error" ? (
       <>
@@ -2674,6 +2688,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             shortcutLabel={dictationShortcutLabel}
             rawAudio={speechInput.rawAudio}
             disabled={dictationDisabled || speechInput.busyElsewhere}
+            disabledReason={dictationDisabledReason}
             onStart={() => void speechInput.start()}
             onPrewarm={speechInput.prewarm}
             onStop={() => void speechInput.stop()}
@@ -5163,11 +5178,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? gt`Choose a project before starting a call`
       : !canOperateThread
         ? gt`You can't start calls in this environment`
-        : liveVoiceAvailability !== "usable"
-          ? gt`Sign in to Codex in Settings to start a call`
-          : voiceInputActive || speechInput.busyElsewhere
-            ? gt`Finish the recording before starting a call`
-            : null;
+        : environmentUnavailable !== null
+          ? gt`Not connected`
+          : liveVoiceAvailability !== "usable"
+            ? gt`Sign in to Codex in Settings to start a call`
+            : voiceInputActive || speechInput.busyElsewhere
+              ? gt`Finish the recording before starting a call`
+              : null;
   const startCallButton =
     liveVoiceAvailability !== "unavailable" ? (
       <LiveVoiceStartButton
@@ -5177,6 +5194,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           liveVoiceEngine === "streaming" ? streamingVoiceConfig : liveVoiceHandoffConfig
         }
         unavailableReason={callUnavailableReason}
+        compact={isCallButtonCompact}
         onEnsureThread={isServerThread ? undefined : onEnsureLiveVoiceThread}
       />
     ) : null;
@@ -5807,7 +5825,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   >
                     {liveVoiceControl}
                     {/* A call has the microphone, so its controls stand in for dictation's. */}
-                    {liveVoiceCall === null ? speechControls : null}
+                    {liveVoiceBlocksRecording ? null : speechControls}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}

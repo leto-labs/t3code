@@ -83,6 +83,8 @@ type SpeechControlsProps = {
   rawAudio?: boolean | undefined;
   shortcutLabel?: string | null | undefined;
   disabled?: boolean | undefined;
+  /** Why the idle mic is disabled, for its tooltip. */
+  disabledReason?: string | null | undefined;
   /** Compact matches the `xs` buttons beside text-field editors. */
   size?: "default" | "compact" | undefined;
   /**
@@ -119,7 +121,7 @@ function ComposerSpeechButton(props: SpeechControlsProps) {
       ? gt`Retry transcription`
       : props.rawAudio
         ? gt`Record audio`
-        : gt`Start voice input`
+        : gt({ context: "verb, turns speech into message text" })`Dictate`
     : recording
       ? gt`Stop voice input`
       : phase === "transcribing" && props.rawAudio
@@ -129,6 +131,8 @@ function ComposerSpeechButton(props: SpeechControlsProps) {
             download,
             m,
           ).status ?? "");
+  const disabled = idle && props.disabled === true;
+  const disabledReason = disabled ? (props.disabledReason ?? undefined) : undefined;
   const showsShortcut = (idle || recording) && props.shortcutLabel;
   const onClick = () => {
     if (recording) props.onStop();
@@ -144,11 +148,13 @@ function ComposerSpeechButton(props: SpeechControlsProps) {
           variant="ghost"
           aria-label={label}
           aria-busy={!idle && !recording ? true : undefined}
-          aria-disabled={!idle && !recording ? true : undefined}
-          disabled={idle && props.disabled}
+          aria-description={disabledReason}
+          // A natively disabled button never opens the tooltip that says why.
+          aria-disabled={(!idle && !recording) || disabledReason !== undefined ? true : undefined}
+          disabled={disabled && disabledReason === undefined}
           onPointerDown={keepFocus}
-          onPointerEnter={idle ? props.onPrewarm : undefined}
-          onFocus={idle ? props.onPrewarm : undefined}
+          onPointerEnter={idle && !disabled ? props.onPrewarm : undefined}
+          onFocus={idle && !disabled ? props.onPrewarm : undefined}
           onClick={onClick}
           className="shrink-0"
         />
@@ -159,6 +165,7 @@ function ComposerSpeechButton(props: SpeechControlsProps) {
             {label}
             {showsShortcut ? ` (${props.shortcutLabel})` : ""}
           </div>
+          {disabledReason === undefined ? null : <div>{disabledReason}</div>}
           {recording ? <div>{gt`Esc discards the recording`}</div> : null}
         </>
       }

@@ -297,9 +297,7 @@ describe("citation comment voice persistence across thread switches", () => {
   }
 
   async function startDictation() {
-    const start = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Start voice input"]',
-    );
+    const start = document.querySelector<HTMLButtonElement>('button[aria-label="Dictate"]');
     expect(start).not.toBeNull();
     await act(async () => start!.click());
     await vi.waitFor(() =>
