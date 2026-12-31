@@ -1039,6 +1039,29 @@ to see, and not only by color.
 - **WHEN** the native code cannot silence the microphone where it records
 - **THEN** the app shows the microphone and does not offer to mute it
 
+### Requirement: the notification of a call on Android
+
+Android's notification of a call MUST show the name of its thread, how long the call has lasted, and whether
+the microphone is on or muted, or the call held, connecting or reconnecting. It MUST NOT show what only
+JavaScript knows, which can sleep behind a locked screen. It MUST offer to hang up and to mute, and to hold
+where Android shows a third button. It MUST be on the lock screen, which names only a voice call if the user
+hides sensitive notifications.
+
+#### Scenario: the user mutes on the lock screen
+
+- **WHEN** the user presses Mute in the notification while the phone is locked
+- **THEN** nothing said from then on leaves the phone, and the notification and the call bar show it as muted
+
+#### Scenario: the call moves
+
+- **WHEN** a call moves to another thread
+- **THEN** the notification shows the name of that thread
+
+#### Scenario: an app whose JavaScript and native code differ in age
+
+- **WHEN** one of the two does not know the thread's name, the states or Mute
+- **THEN** calls work, and the notification leaves out what it lacks
+
 ### Requirement: muting the spoken replies
 
 A Streaming call MUST offer Mute replies. While muted, the server MUST make no speech and need no connection

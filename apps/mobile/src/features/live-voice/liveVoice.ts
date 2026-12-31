@@ -63,14 +63,20 @@ import { createVoiceRecordingPermission } from "../voice-input/voiceRecordingPer
 import { createNativeCrashReport, parseNativeCrash } from "./nativeCrash";
 import { type NativeStreamingAudio, openStreamingAudio } from "./streamingAudio";
 
-async function notificationLabels() {
+async function notificationLabels(thread: string) {
   const m = await getMessages();
   return {
-    title: m(msg("Live voice")),
+    title: m(msg("Voice call")),
+    thread: thread || m(msg("Untitled thread")),
     connecting: m(msg("Connecting")),
+    // An older app says this whether the microphone is muted or not.
     live: m(msg("Call in progress")),
+    unmuted: m(msg("Microphone on")),
+    muted: m(msg("Microphone muted")),
     held: m(msg("On hold")),
     reconnecting: m(msg("Reconnecting")),
+    mute: m(msg({ context: "turn off the microphone of a call" })`Mute`),
+    unmute: m(msg({ context: "turn the microphone of a call back on" })`Unmute`),
     hold: m(msg({ context: "put a call on hold" })`Hold`),
     resume: m(msg({ context: "resume a held call" })`Resume`),
     end: m(msg("End call")),
@@ -81,6 +87,8 @@ type NativeEvent =
   | "end"
   | "hold"
   | "resume"
+  | "mute"
+  | "unmute"
   | "interrupted"
   | "focus-unavailable"
   | "connected"
@@ -105,6 +113,7 @@ interface NativeLiveVoice extends Partial<Omit<NativeStreamingAudio, "addListene
   sendRealtimeEvent(id: string, message: string): Promise<void>;
   setReady(id: string): Promise<void>;
   setReconnecting?(id: string, isReconnecting: boolean): Promise<void>;
+  setThread?(id: string, name: string): Promise<void>;
   getMicrophoneLevel?(id: string): Promise<number>;
   getPlaybackLevel?(id: string): Promise<number | null>;
   setPlaybackMuted?(id: string, muted: boolean): Promise<void>;
@@ -277,6 +286,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
     environmentId: request.environmentId,
     threadId: request.threadId,
   };
+  let threadName = request.title;
   let leg: NativeCall | null = null;
   let connecting = false;
   const sessionOver = Promise.withResolvers<void>();
@@ -295,7 +305,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       const { id } = call;
       const { signal } = call.lifecycle;
       await ensurePermissions(signal);
-      const labels = await notificationLabels();
+      const labels = await notificationLabels(threadName);
       signal.throwIfAborted();
       let nativeStop: Promise<void> | undefined;
       const stopNative = () => (nativeStop ??= module.stop(id));
@@ -520,6 +530,10 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       case "resume":
         registry.setHeld(target, event === "hold");
         break;
+      case "mute":
+      case "unmute":
+        registry.setMicrophoneMuted(target, event === "mute");
+        break;
       case "speech-started":
       case "speech-stopped":
         call.peerEvents?.onSpeech?.(event === "speech-started" ? "started" : "stopped");
@@ -579,6 +593,11 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       registry.getActivity(target, atWork),
     getWorkingSince: (atWork: ReadonlyArray<MessageId>) => registry.getWorkingSince(target, atWork),
     setMicrophoneMuted: (muted: boolean) => registry.setMicrophoneMuted(target, muted),
+    /** For the notification, which native code shows. */
+    setThreadName: (name: string) => {
+      threadName = name;
+      if (leg !== null) void module.setThread?.(leg.id, name).catch(() => {});
+    },
     captionsFor: (on: LiveVoiceTarget) => createLiveVoiceCaptions(registry, on),
     reportStagePaint: registry.reportStagePaint,
     reportThreadShown: registry.reportThreadShown,

@@ -9,11 +9,14 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import expo.modules.kotlin.Promise
 
 class LiveVoiceService : Service() {
@@ -26,6 +29,17 @@ class LiveVoiceService : Service() {
   private var held = false
   private var microphoneMuted = false
   private var reconnecting = false
+  private var liveSince = 0L
+
+  /** The name of the thread that the call is on, which only JavaScript knows. */
+  private var thread: String? = null
+  private val main = Handler(Looper.getMainLooper())
+  private var notifiedAt = 0L
+  private val notifyChange = Runnable {
+    val current = request ?: return@Runnable
+    notifiedAt = SystemClock.uptimeMillis()
+    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(current))
+  }
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -42,6 +56,14 @@ class LiveVoiceService : Service() {
         if (setHeld(shouldHold)) request?.emit?.invoke(if (shouldHold) "hold" else "resume")
         else request?.emit?.invoke("focus-unavailable")
       }
+      // At once, as nothing said from here on may leave the phone. JavaScript then does the same.
+      MUTE -> if (request?.id == id) {
+        streaming?.setMicrophoneMuted(true)
+        setMicrophoneMuted(true)
+        request?.emit?.invoke("mute")
+      }
+      // Only through JavaScript. Otherwise its answer to this could undo a mute that came after.
+      UNMUTE -> if (request?.id == id) request?.emit?.invoke("unmute")
     }
     return START_NOT_STICKY
   }
@@ -49,11 +71,17 @@ class LiveVoiceService : Service() {
   private fun startCall(next: StartRequest) {
     pending = null
     request = next
+    thread = next.labels["thread"]
     active = this
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-          NotificationChannel(CHANNEL_ID, next.labels.getValue("title"), NotificationManager.IMPORTANCE_LOW),
+        val notifications = getSystemService(NotificationManager::class.java)
+        notifications.deleteNotificationChannel("t3-live-voice")
+        // With a lower importance, Android leaves the call out of the lock screen.
+        notifications.createNotificationChannel(
+          NotificationChannel(
+            CHANNEL_ID, next.labels.getValue("title"), NotificationManager.IMPORTANCE_DEFAULT,
+          ).apply { setSound(null, null) },
         )
       }
       val notification = notification(next)
@@ -90,7 +118,6 @@ class LiveVoiceService : Service() {
     onClosed: () -> Unit,
   ): StreamingVoiceAudio {
     check(streaming == null)
-    val main = Handler(mainLooper)
     val onFailed: () -> Unit = { main.post { if (streaming != null) onPeerEvent("failed") } }
     return StreamingVoiceAudio(report, onFailed, onClosed).also { streaming = it }
   }
@@ -112,6 +139,13 @@ class LiveVoiceService : Service() {
   internal fun setMicrophoneMuted(muted: Boolean) {
     microphoneMuted = muted
     peer?.setMicrophoneMuted(muted)
+    updateNotification()
+  }
+
+  internal fun setThread(name: String) {
+    if (thread == name) return
+    thread = name
+    updateNotification()
   }
 
   internal fun getMicrophoneLevel(promise: Promise) {
@@ -127,6 +161,7 @@ class LiveVoiceService : Service() {
   }
 
   internal fun setReady() {
+    if (!ready) liveSince = System.currentTimeMillis()
     ready = true
     updateNotification()
   }
@@ -162,12 +197,37 @@ class LiveVoiceService : Service() {
     request?.emit?.invoke(event)
   }
 
-  private fun updateNotification() {
-    val current = request ?: return
-    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(current))
+  /** Android drops what comes more often than about five times a second, and with it the last state. */
+  internal fun updateNotification() {
+    main.removeCallbacks(notifyChange)
+    main.postAtTime(notifyChange, maxOf(SystemClock.uptimeMillis(), notifiedAt + NOTIFY_INTERVAL_MS))
   }
 
+  /** The thread's name can be private. Android shows the public version to who hides such content. */
   private fun notification(current: StartRequest): Notification {
+    val title = current.labels.getValue("title")
+    return builder(current, thread ?: title)
+      .setContentText(status(current))
+      .setVisibility(Notification.VISIBILITY_PRIVATE)
+      .setPublicVersion(builder(current, title).build())
+      .build()
+  }
+
+  private fun isMuted() = streaming?.isMicrophoneMuted ?: microphoneMuted
+
+  /** Only what is known here, as JavaScript can sleep behind a locked screen. */
+  private fun status(current: StartRequest): String {
+    val label = when {
+      held -> "held"
+      reconnecting -> "reconnecting"
+      !ready -> "connecting"
+      isMuted() -> "muted"
+      else -> "unmuted"
+    }
+    return current.labels[label] ?: current.labels.getValue("live")
+  }
+
+  private fun builder(current: StartRequest, name: String): Notification.Builder {
     val openApp = packageManager.getLaunchIntentForPackage(packageName)
     val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       Notification.Builder(this, CHANNEL_ID).setForegroundServiceBehaviorCompat()
@@ -175,19 +235,14 @@ class LiveVoiceService : Service() {
       @Suppress("DEPRECATION")
       Notification.Builder(this)
     }
-    val status = when {
-      held -> "held"
-      reconnecting -> "reconnecting"
-      ready -> "live"
-      else -> "connecting"
-    }
     builder.setSmallIcon(R.drawable.t3_live_voice_notification)
-      .setContentTitle(current.labels.getValue("title"))
-      .setContentText(current.labels.getValue(status))
+      .setContentTitle(name)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
-      .setVisibility(Notification.VISIBILITY_PUBLIC)
       .setCategory(Notification.CATEGORY_CALL)
+      .setShowWhen(ready)
+      .setUsesChronometer(ready)
+      .setWhen(liveSince)
 
     if (openApp != null) {
       builder.setContentIntent(
@@ -197,15 +252,24 @@ class LiveVoiceService : Service() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       builder.setStyle(
         Notification.CallStyle.forOngoingCall(
-          Person.Builder().setName(current.labels.getValue("title")).build(),
+          Person.Builder()
+            .setName(name)
+            .setIcon(Icon.createWithResource(this, R.drawable.t3_live_voice_avatar))
+            .build(),
           actionIntent(current, END),
         ),
       )
     } else {
-      addAction(builder, current, END)
+      addAction(builder, current, END, R.drawable.t3_live_voice_notification)
     }
-    if (ready) addAction(builder, current, if (held) RESUME else HOLD)
-    return builder.build()
+    if (ready) {
+      // Android can leave out the last one.
+      if (isMuted()) addAction(builder, current, UNMUTE, R.drawable.t3_live_voice_microphone_off)
+      else addAction(builder, current, MUTE, R.drawable.t3_live_voice_microphone)
+      if (held) addAction(builder, current, RESUME, R.drawable.t3_live_voice_resume)
+      else addAction(builder, current, HOLD, R.drawable.t3_live_voice_hold)
+    }
+    return builder
   }
 
   private fun Notification.Builder.setForegroundServiceBehaviorCompat(): Notification.Builder =
@@ -213,11 +277,18 @@ class LiveVoiceService : Service() {
       setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
     } else this
 
-  private fun addAction(builder: Notification.Builder, current: StartRequest, action: String) {
+  private fun addAction(
+    builder: Notification.Builder,
+    current: StartRequest,
+    action: String,
+    icon: Int,
+  ) {
+    // JavaScript that is older than this has no name for it, and does not know its event.
+    val label = current.labels[action] ?: return
     builder.addAction(
       Notification.Action.Builder(
-        android.graphics.drawable.Icon.createWithResource(this, R.drawable.t3_live_voice_notification),
-        current.labels.getValue(action),
+        Icon.createWithResource(this, icon),
+        label,
         actionIntent(current, action),
       ).build(),
     )
@@ -231,6 +302,7 @@ class LiveVoiceService : Service() {
   private fun releaseCall(event: String? = null) {
     val previous = request ?: return
     request = null
+    main.removeCallbacks(notifyChange)
     if (active === this) active = null
     try {
       peer?.close()
@@ -248,6 +320,7 @@ class LiveVoiceService : Service() {
         held = false
         microphoneMuted = false
         reconnecting = false
+        thread = null
         if (event != null) previous.emit(event)
       }
     }
@@ -282,11 +355,14 @@ class LiveVoiceService : Service() {
   )
 
   companion object {
-    private const val CHANNEL_ID = "t3-live-voice"
+    private const val CHANNEL_ID = "t3-voice-call"
     private const val NOTIFICATION_ID = 0x5433
+    private const val NOTIFY_INTERVAL_MS = 500L
     private const val START = "start"
     private const val HOLD = "hold"
     private const val RESUME = "resume"
+    private const val MUTE = "mute"
+    private const val UNMUTE = "unmute"
     private const val END = "end"
 
     // Framework service callbacks and Expo bridge operations are confined to the main looper.

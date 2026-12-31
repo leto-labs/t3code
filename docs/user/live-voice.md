@@ -10,7 +10,7 @@ What you both say is saved in the thread once. When you ask for work, your words
 
 **Hold** mutes your microphone and the call’s audio while keeping it connected. Press **On hold** to turn the microphone and the sound back on. Starting a second call on the same environment holds the first one. A new call on the same thread takes over the previous call on that thread.
 
-**Mute microphone** keeps the call from hearing you, while it goes on speaking and you can still type. Use it when people around you talk. It stays muted until you turn it back on, also after a hold or when the call moves to another thread. A new call starts with the microphone on. On Android, press the microphone at the start of the call bar.
+**Mute microphone** keeps the call from hearing you, while it goes on speaking and you can still type. Use it when people around you talk. It stays muted until you turn it back on, also after a hold or when the call moves to another thread. A new call starts with the microphone on. On Android, press the microphone at the start of the call bar, or **Mute** in the call's notification.
 
 **Mute replies** turns the voice of the replies off and on during a Streaming call. The call still hears you, and its answers appear in the thread and in the [captions over the Stage](#use-the-stage-during-a-call) as fast as the agent writes them. A long answer goes on at a pace you can read, and the last one stays until you speak again. No speech is made of them, so they cost nothing. The voice is back with the next reply after you turn it on. T3 Code keeps your choice on this device. Codex Live calls always speak.
 
@@ -66,7 +66,7 @@ If the call has dropped, press **Call** on the same thread. T3 tries to recover 
 
 ## On Android
 
-A call goes on when you lock the phone or switch to another app. Its notification has **Hold**, **Resume** and **End call**, also on the lock screen, and a bar at the top of T3 Code shows the call from every screen. Swiping T3 Code away from your recent apps ends the call.
+A call goes on when you lock the phone or switch to another app. Its notification shows the thread you talk about, whether your microphone is on, and how long the call has lasted. It has buttons to hang up, to **Mute** and **Unmute** your microphone, and to **Hold** and **Resume** the call, also on the lock screen. If you hide sensitive notifications on the lock screen in Android's settings, it shows **Voice call** there instead of the thread's name, and Android asks you to unlock before it shows the buttons. A bar at the top of T3 Code shows the call from every screen. Swiping T3 Code away from your recent apps ends the call.
 
 When a phone call or another app takes the audio, the call goes on hold until you press **On hold** in the app or **Resume** in the notification. A Streaming call that loses its connection comes back by itself, also while the phone is locked, and the notification says **Reconnecting** until then. If it disconnects, open its thread and press **Call** again.
 

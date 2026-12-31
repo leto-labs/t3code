@@ -99,8 +99,17 @@ class T3LiveVoiceModule : Module() {
     Function("setRepliesPaused") { paused: Boolean -> streaming?.setPaused(paused) }
     Function("setRepliesMuted") { muted: Boolean -> streaming?.setMuted(muted) }
     Function("setRepliesVolume") { volume: Float -> streaming?.setVolume(volume) }
-    Function("setMicrophoneSilent") { isSilent: Boolean -> streaming?.setMicrophoneMuted(isSilent) }
+    Function("setMicrophoneSilent") { isSilent: Boolean ->
+      streaming?.setMicrophoneMuted(isSilent)
+      Handler(Looper.getMainLooper()).post {
+        callId?.let(LiveVoiceService::call)?.updateNotification()
+      }
+    }
     Function("getHeardFrame") { streaming?.heardFrame() ?: 0L }
+
+    AsyncFunction("setThread") { id: String, name: String ->
+      LiveVoiceService.call(id)?.setThread(name)
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("setReady") { id: String ->
       LiveVoiceService.call(id)?.setReady()

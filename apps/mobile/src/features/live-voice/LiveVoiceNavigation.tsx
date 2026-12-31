@@ -160,7 +160,9 @@ function LiveVoicePill({ active: { call, target, view } }: { readonly active: Ac
   const { top } = useSafeAreaInsets();
   const providers = useAtomValue(serverEnvironment.providersValueAtom(target.environmentId));
   const account = providers?.find(({ instanceId }) => instanceId === view?.providerInstanceId);
-  const title = useQuietThreadShell(target)?.title ?? call.request.title;
+  const title = (useQuietThreadShell(target)?.title ?? call.request.title) || gt`Untitled thread`;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Android's notification of the call shows the thread's name
+  useEffect(() => call.setThreadName(title), [call, title]);
   const status =
     view.state === "stopping"
       ? gt`Ending call`
@@ -205,7 +207,7 @@ function LiveVoicePill({ active: { call, target, view } }: { readonly active: Ac
             <CallActivity call={call} target={target} view={view} />
           ) : null}
           <AppText className="text-xs text-foreground-muted" numberOfLines={1}>
-            {title || gt`Untitled thread`}
+            {title}
             {account === undefined ? null : ` · ${resolveProviderInstanceDisplayName(account)}`}
           </AppText>
         </View>
