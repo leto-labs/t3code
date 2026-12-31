@@ -1,6 +1,6 @@
 # Voice decisions
 
-This eval sends synthetic speech recognition results through the server’s Decisions request builder and response thresholds. The Stage shows one file by default, the sidebar is open and two other threads are available. Cases with a `screen` use a page beside code, two files, a page beside a diagram or a two-by-two grid. A route such as `zoom_in_pane_2` requires a zoom on that pane alone.
+This eval sends synthetic speech recognition results through the server’s Decisions request builder and response thresholds. The Stage shows one file by default, the sidebar is open and two other threads are available. Cases with a `screen` use a page beside code, two files, a page beside a diagram or a two-by-two grid. A route such as `make_bigger_pane_2` requires a zoom on that pane alone.
 
 Run from `evals/` with `OPENAI_API_KEY` in the environment. The default uses the production Decisions model.
 

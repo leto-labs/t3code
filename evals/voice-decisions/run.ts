@@ -36,6 +36,7 @@ const diagram = { kind: "diagram", title: "Flow", source: "flowchart LR\n A-->B"
 const screens = {
   single: [app],
   "page-code": [page, app],
+  "both-zoomed": [page, app],
   files: [app, router],
   "page-diagram": [page, diagram],
   grid: [app, page, diagram, router],
@@ -197,10 +198,14 @@ const command = Command.make(
             if (previous) yield* stage.close(threadId, { all: true });
             for (const item of screens[screen])
               yield* stage.show(threadId, { ...item, pane: "new" });
+            if (screen === "both-zoomed")
+              yield* stage.setLayout(threadId, { scalePane: 1, scale: 1.5 });
             yield* stage.setLayout(threadId, {
               activePane: screen === "files" || screen === "grid" ? 2 : 1,
               rows: screen === "grid" ? 2 : 1,
-              ...(screen === "page-code" ? { scalePane: 2, scale: 1.25 } : {}),
+              ...(screen === "page-code" || screen === "both-zoomed"
+                ? { scalePane: 2, scale: 1.25 }
+                : {}),
             });
             previous = screen;
           }

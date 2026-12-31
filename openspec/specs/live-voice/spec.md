@@ -2301,9 +2301,10 @@ still the same, and MUST be asked about as usual otherwise.
 ### Requirement: a Stage change before the text is final
 
 Decisions MUST be asked to choose no action for unfinished or hypothetical instructions. A complete request
-for an undoable Stage, sidebar or Thread Details change alone MUST take effect on the early answer at once. Closing, switches,
-client-only scrolling, agent work, confirmations and transcript rows MUST wait for the final text. If that text
-changes, the call MUST NOT repeat or undo an early change.
+for an undoable Stage, sidebar or Thread Details change alone MUST take effect on the early answer at once,
+except for zooms and resets when a pane can be named. Those, closing, switches, client-only scrolling,
+agent work, confirmations and transcript rows MUST wait for the final text. If that text changes, the call
+MUST NOT repeat or undo an early change.
 
 #### Scenario: a pause inside a question
 
@@ -2312,9 +2313,14 @@ changes, the call MUST NOT repeat or undo an early change.
 
 #### Scenario: the user zooms in
 
-- **WHEN** the user says "zoom in" and pauses, and Decisions answers before the final text
+- **WHEN** one pane is in view, the user says "zoom in" and pauses, and Decisions answers before the final text
 - **THEN** the zoom changes at once
 - **AND** the call confirms it once, when the final text is there
+
+#### Scenario: a pane named after a pause
+
+- **WHEN** a page and code are in view and the user pauses after "zoom in" before adding "on the code pane"
+- **THEN** neither changes at the pause and only the code grows when the words are final
 
 #### Scenario: the final text says more
 

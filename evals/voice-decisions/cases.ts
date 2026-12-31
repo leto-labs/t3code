@@ -7,7 +7,7 @@ export interface VoiceCase {
   readonly note?: string;
   readonly waiting?: boolean;
   readonly detailsVisible?: boolean;
-  readonly screen?: "page-code" | "files" | "page-diagram" | "grid";
+  readonly screen?: "page-code" | "both-zoomed" | "files" | "page-diagram" | "grid";
 }
 
 export const cases: ReadonlyArray<VoiceCase> = [
@@ -107,32 +107,40 @@ export const cases: ReadonlyArray<VoiceCase> = [
     id: "zoom-code",
     screen: "page-code",
     text: "Can you zoom in on the code pane?",
-    expected: "zoom_in_pane_2",
+    expected: "make_bigger_pane_2",
     note: "Zoomed pane 2 (app.ts) to 150%.",
   },
   {
     id: "zoom-reset-code",
     screen: "page-code",
     text: "Reset the zoom of the code.",
+    expected: "zoom_reset",
+    note: "Reset zoom in pane 2 (app.ts) to 100%.",
+  },
+  {
+    id: "zoom-reset-code-both",
+    screen: "both-zoomed",
+    text: "Reset the zoom of the code.",
     expected: "zoom_reset_pane_2",
+    note: "Reset zoom in pane 2 (app.ts) to 100%.",
   },
   {
     id: "zoom-page",
     screen: "page-code",
     text: "Zoom out of the HTML page.",
-    expected: "zoom_out_pane_1",
+    expected: "make_smaller_pane_1",
   },
   {
     id: "zoom-left",
     screen: "files",
     text: "Make the left one bigger.",
-    expected: "zoom_in_pane_1",
+    expected: "make_bigger_pane_1",
   },
   {
     id: "zoom-file",
     screen: "files",
     text: "Zoom in on router dot T S.",
-    expected: "zoom_in_pane_2",
+    expected: "make_bigger_pane_2",
   },
   {
     id: "zoom-ambiguous",
@@ -144,7 +152,7 @@ export const cases: ReadonlyArray<VoiceCase> = [
     id: "zoom-diagram",
     screen: "page-diagram",
     text: "Zoom out of the diagram.",
-    expected: "zoom_out_pane_2",
+    expected: "make_smaller_pane_2",
   },
   {
     id: "zoom-missing",
@@ -156,19 +164,19 @@ export const cases: ReadonlyArray<VoiceCase> = [
     id: "zoom-number",
     screen: "grid",
     text: "Make pane three smaller.",
-    expected: "zoom_out_pane_3",
+    expected: "make_smaller_pane_3",
   },
   {
     id: "zoom-corner",
     screen: "grid",
     text: "Zoom in on the bottom right.",
-    expected: "zoom_in_pane_4",
+    expected: "make_bigger_pane_4",
   },
   {
     id: "zoom-pane-work",
     screen: "grid",
     text: "Zoom in on the diagram and explain it.",
-    expected: "zoom_in_pane_3+agent",
+    expected: "make_bigger_pane_3+agent",
     note: "Zoomed pane 3 (Flow) to 125%.",
   },
   { id: "zoom-both", screen: "page-code", text: "Zoom in.", expected: "zoom_in" },
@@ -178,6 +186,7 @@ export const cases: ReadonlyArray<VoiceCase> = [
     screen: "page-code",
     text: "Reset the zoom.",
     expected: "zoom_reset",
+    note: "Reset zoom in pane 2 (app.ts) to 100%.",
   },
   {
     id: "code-question",

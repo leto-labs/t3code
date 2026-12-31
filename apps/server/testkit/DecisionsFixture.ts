@@ -11,7 +11,7 @@ interface DecisionsBody {
   }>;
 }
 
-type ChoiceName = "viewport_action" | "zoom_pane" | "thread";
+type ChoiceName = "viewport_action" | "thread";
 
 /** What a request asks for: a choice by its value, or by words of its description. */
 export interface SpokenMeaning extends Partial<
@@ -45,7 +45,7 @@ export const answerDecisions = (
         typeof given === "string" ? [given, meaning.confidence ?? 1] : (given ?? [undefined, 1]);
       const choice =
         meant === undefined
-          ? "none"
+          ? choices[0]!.value
           : (choices.find(
               ({ value, description }) => value === meant || description.includes(meant),
             )?.value ?? meant);

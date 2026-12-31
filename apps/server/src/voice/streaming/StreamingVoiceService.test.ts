@@ -1107,6 +1107,31 @@ it.effect("repeats no early change when the final text is another one", () =>
   }).pipe(Effect.scoped),
 );
 
+it.effect("waits for the pane named after a pause before zooming", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, stage } = yield* makeHarness;
+    yield* enableRouting;
+    yield* stage.show(threadId, { kind: "diagram", source: "graph LR; A-->B" });
+    const before = yield* stage.show(threadId, { kind: "file", path: "app.ts", pane: "new" });
+    const client = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Zoom in", "paused");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("zoom_in", false));
+    yield* TestClock.adjust(0);
+    expect((yield* stage.get(threadId)).revision).toBe(before.revision);
+
+    yield* hears(ear, "Zoom in on the code pane.");
+    yield* Deferred.succeed(
+      yield* Queue.take(deciding),
+      decisionAnswer("make_bigger_pane_2", false),
+    );
+    yield* client.until("reply-audio-finished 1");
+    const after = yield* stage.get(threadId);
+    expect(after.scale).toBe(before.scale);
+    expect(after.panes).toEqual([before.panes[0], { ...before.panes[1], scale: 1.25 }]);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("has a client scroll once, for the final text, and waits a second for it at most", () =>
   Effect.gen(function* () {
     const { deciding, enableRouting, hearing, hears, open, stage, turns } = yield* makeHarness;

@@ -169,7 +169,6 @@ it.effect("a request that only moves the Stage needs no agent", () =>
     expect(input).toContain('The user said (from speech recognition): "Go back to a dot t s"');
     expect(questions.map(({ type, name }) => [type, name])).toEqual([
       ["choice", "viewport_action"],
-      ["choice", "zoom_pane"],
       ["predicate", "needs_coding_agent"],
     ]);
     expect(questions[0]?.choices?.map(({ value }) => value)).toEqual([
@@ -180,7 +179,11 @@ it.effect("a request that only moves the Stage needs no agent", () =>
       "close_active_pane",
       "close_all_panes",
       "zoom_in",
+      "make_bigger_pane_1",
+      "make_bigger_pane_2",
       "zoom_out",
+      "make_smaller_pane_1",
+      "make_smaller_pane_2",
       "sidebar_show",
       "sidebar_hide",
       "layout_two_rows",
@@ -467,7 +470,7 @@ it.effect("zooms only the named pane from its own size and never guesses a targe
     yield* stage.show(threadId, { kind: "html", artifactId: "page" });
     yield* stage.show(threadId, { kind: "file", path: "src/app.ts", pane: "new" });
     const before = yield* stage.setLayout(threadId, { activePane: 1, scalePane: 2, scale: 1.25 });
-    means({ viewport_action: "zoom_in", zoom_pane: "pane_2" });
+    means({ viewport_action: "make_bigger_pane_2" });
     const { decision } = yield* decide("Can you zoom in on the code pane?");
     if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
     yield* decision.apply;
@@ -477,16 +480,18 @@ it.effect("zooms only the named pane from its own size and never guesses a targe
     expect(after.panes).toEqual([before.panes[0], { ...before.panes[1], scale: 1.5 }]);
     expect(decision.confirmation).toContain("app.ts");
     expect(decision.summary).toBe("Zoomed pane 2 (app.ts) to 150%.");
-    const panes = body().questions.find(({ name }) => name === "zoom_pane")?.choices;
-    expect(panes?.find(({ value }) => value === "pane_2")?.description).toContain("right");
-
-    for (const target of ["unclear", "pane_3", ["pane_1", 0.49], ["none", 0.49]] as const) {
-      means({ viewport_action: "zoom_out", zoom_pane: target });
-      expect((yield* decide("Make that one smaller")).decision).toBeNull();
-    }
-    means({ viewport_action: "zoom_reset", zoom_pane: "pane_1" });
-    expect((yield* decide("Reset the page")).decision).toBeNull();
-    means({ viewport_action: "zoom_in", zoom_pane: "none" });
+    const choices = body().questions[0]!.choices!;
+    expect(choices.find(({ value }) => value === "make_bigger_pane_2")?.description).toContain(
+      "code on the right",
+    );
+    expect(choices.filter(({ value }) => value.startsWith("zoom_reset"))).toHaveLength(1);
+    means({ viewport_action: "zoom_reset" });
+    const reset = (yield* decide("Reset the zoom of the code")).decision;
+    if (reset?.kind !== "stage") throw new Error("Expected a Stage decision.");
+    yield* reset.apply;
+    expect(reset.summary).toBe("Reset zoom in pane 2 (app.ts) to 100%.");
+    expect((yield* stage.get(threadId)).panes[1]).not.toHaveProperty("scale");
+    means({ viewport_action: "zoom_in" });
     const all = (yield* decide("Zoom in")).decision;
     if (all?.kind !== "stage") throw new Error("Expected a Stage decision.");
     yield* all.apply;
@@ -496,13 +501,43 @@ it.effect("zooms only the named pane from its own size and never guesses a targe
 
     // At the limit on the page, the code still has room to grow.
     yield* stage.setLayout(threadId, { scalePane: 1, scale: 2.25 });
-    means({ viewport_action: "zoom_in", zoom_pane: "pane_1" });
+    means({ viewport_action: "make_bigger_pane_1" });
     expect((yield* decide("Zoom in on the page")).decision).toBeNull();
-    means({ viewport_action: "zoom_in", zoom_pane: "pane_2" });
+    means({ viewport_action: "make_bigger_pane_2" });
     const late = (yield* decide("Zoom in on the right")).decision;
     if (late?.kind !== "stage") throw new Error("Expected a Stage decision.");
     yield* stage.setLayout(threadId, { swapPanes: [1, 2] });
     expect((yield* Effect.flip(late.apply))._tag).toBe("StageChangedError");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps the other panes in place when a browser tab covers the first one", () =>
+  Effect.gen(function* () {
+    const { stage, decide, body } = yield* makeHarness({});
+    for (const path of ["a.ts", "b.ts", "c.ts", "d.ts"])
+      yield* stage.show(threadId, { kind: "file", path, pane: "new" });
+    const { revision, panes } = yield* stage.setLayout(threadId, { rows: 2 });
+    yield* stage.syncFromClient(threadId, {
+      baseRevision: revision,
+      viewport: {
+        viewportWidth: 1400,
+        chatWidthPct: 35,
+        rowRatios: [0.5, 0.5],
+        columnRatios: [0.5, 0.5],
+        panes: panes.slice(1).map(({ paneIndex, activeItemId }) => ({
+          paneIndex,
+          itemId: activeItemId!,
+          widthPx: 450,
+        })),
+      },
+    });
+    yield* decide("Zoom in on the top right");
+    const choices = body().questions[0]!.choices!;
+    const bigger = (pane: number) =>
+      choices.find(({ value }) => value === `make_bigger_pane_${pane}`);
+    expect(bigger(1)).toBeUndefined();
+    expect(bigger(2)?.description).toContain("top right");
+    expect(bigger(3)?.description).toContain("bottom left");
   }).pipe(Effect.scoped),
 );
 
