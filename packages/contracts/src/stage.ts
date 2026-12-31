@@ -584,6 +584,9 @@ export const StageActionResult = Schema.Union([
     kind: Schema.Literal("screenshot"),
     screenshot: StageScreenshot,
     omittedFrames: Schema.optional(NonNegativeInt),
+    omittedFramePanes: Schema.optional(
+      Schema.Array(StagePaneIndex).check(Schema.isMaxLength(STAGE_MAX_PANES)),
+    ),
     itemId: Schema.optional(StageItemId),
   }),
   Schema.Struct({

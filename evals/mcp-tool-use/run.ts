@@ -99,7 +99,11 @@ import {
   CHILD_PULL_REQUEST_REPORT_NEXT,
   PullRequestsToolkit,
 } from "../../apps/server/src/mcp/toolkits/pullRequests/tools.ts";
-import { StageToolkit } from "../../apps/server/src/mcp/toolkits/stage/tools.ts";
+import {
+  stageScreenshotNote,
+  StageScreenshotToolkit,
+  StageToolkit,
+} from "../../apps/server/src/mcp/toolkits/stage/tools.ts";
 import { ThemeToolkit } from "../../apps/server/src/mcp/toolkits/theme/tools.ts";
 import { HomeWidgetToolkit } from "../../apps/server/src/mcp/toolkits/homeWidgets/tools.ts";
 import { ThreadToolkit } from "../../apps/server/src/mcp/toolkits/thread/tools.ts";
@@ -583,6 +587,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   ProjectToolkit,
   EnvironmentToolkit,
   StageToolkit,
+  StageScreenshotToolkit,
   ThemeToolkit,
   HomeWidgetToolkit,
   FeedbackToolkit,
@@ -2123,6 +2128,9 @@ const providerSubagentParent = (sample: Sample, threadId: string): string | unde
 /** Fields T3 adds to real thread and task results, applied to mocks and defaults alike. */
 const withProductFields = (name: string, value: unknown, child: boolean): unknown => {
   if (!isRecord(value)) return value;
+  if (name === "t3_stage_screenshot" && value.omittedFrames && typeof value.pane === "number") {
+    return { ...value, note: stageScreenshotNote([value.pane]) };
+  }
   // The guide is the checkout's text, so a case's mock cannot go stale.
   if (name === "t3_theme_read") {
     return { ...value, guide: `${THEME_GUIDE}\n\n${SIDEBAR_ROW_LAYOUT_GUIDE}` };

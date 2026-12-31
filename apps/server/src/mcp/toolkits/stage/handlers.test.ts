@@ -130,7 +130,8 @@ it.effect("delivers the pane image once, outside the JSON metadata", () =>
           requestId,
           result: {
             kind: "screenshot",
-            itemId: "file:a.ts",
+            itemId: "file:report.html",
+            omittedFrames: 1,
             screenshot: {
               width: 2,
               height: 1,
@@ -146,7 +147,9 @@ it.effect("delivers the pane image once, outside the JSON metadata", () =>
     expect(result.structuredContent).toEqual({
       scope: "pane",
       pane: 8,
-      itemId: "file:a.ts",
+      itemId: "file:report.html",
+      omittedFrames: 1,
+      note: expect.stringContaining("pane 8"),
       screenshot: { mimeType: "image/jpeg", width: 2, height: 1 },
     });
     expect(result.content[1]).toMatchObject({

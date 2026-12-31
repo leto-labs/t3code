@@ -1,6 +1,7 @@
 import {
   STAGE_CAPTURE_MAX_BASE64,
   STAGE_CAPTURE_MAX_EDGE,
+  StagePaneIndex,
   type StageActionResult,
   type StageCaptureTarget,
   type StageScreenshot,
@@ -79,6 +80,7 @@ function snapshot(view: Window & typeof globalThis, root: HTMLElement) {
   }
   let nodes = 0;
   let omittedFrames = 0;
+  const framePanes = new Set<number>();
   function copy(node: Element): Element | null {
     if (++nodes > 12000) throw new Error("Stage capture too large");
     if (node.matches("script,style,link,meta,noscript,template,object,embed,source")) return null;
@@ -86,7 +88,7 @@ function snapshot(view: Window & typeof globalThis, root: HTMLElement) {
     if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")
       return null;
     const frame = node.matches("iframe,webview");
-    if (frame) omittedFrames++;
+    if (frame && node.matches("[inert]")) return null;
     const placeholder = frame || node.matches("input,textarea,select,video,canvas,img");
     const clone =
       placeholder || node.localName.includes("-")
@@ -100,6 +102,20 @@ function snapshot(view: Window & typeof globalThis, root: HTMLElement) {
         return value && !value.includes("url(") ? key + ":" + value : "";
       })
       .join(";");
+    if (frame) {
+      omittedFrames++;
+      const pane = node.closest<HTMLElement>("[data-stage-pane]");
+      if (pane) framePanes.add(Number(pane.dataset.stagePane));
+      clone.setAttribute("style", css + ";display:grid;place-items:center;overflow:hidden");
+      const label = doc.createElement("span");
+      label.setAttribute(
+        "style",
+        "background:#30343b;color:white;padding:6px 12px;border-radius:6px;text-align:center;font:500 16px/1.4 system-ui",
+      );
+      label.textContent = "Embedded content omitted";
+      clone.append(label);
+      return clone;
+    }
     // Pierre's mounted window already follows a spacer. Sticky positioning in the unscrolled
     // copy would move it again before the scroll translation below.
     const sticky =
@@ -149,7 +165,13 @@ function snapshot(view: Window & typeof globalThis, root: HTMLElement) {
     "style",
     cloned.getAttribute("style") + ";margin:0;position:relative;inset:auto;transform:none",
   );
-  return { markup: new XMLSerializer().serializeToString(cloned), omittedFrames };
+  return {
+    markup: new XMLSerializer().serializeToString(cloned),
+    ...(omittedFrames ? { omittedFrames } : {}),
+    ...(framePanes.size
+      ? { omittedFramePanes: StagePaneIndex.literals.filter((pane) => framePanes.has(pane)) }
+      : {}),
+  };
 }
 
 async function browserCapture(
@@ -159,7 +181,7 @@ async function browserCapture(
   height: number,
   signal: AbortSignal,
 ) {
-  const { markup, omittedFrames } = snapshot(view, root);
+  const { markup, ...omissions } = snapshot(view, root);
   if (markup.length > 12_000_000) return null;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%">${markup}</foreignObject></svg>`;
   const image = view.document.createElement("img");
@@ -186,7 +208,7 @@ async function browserCapture(
         width: canvas.width,
         height: canvas.height,
       };
-      return { screenshot, omittedFrames };
+      return { screenshot, ...omissions };
     }
   }
   return null;
@@ -230,10 +252,11 @@ export async function captureStage(
     if (signal.aborted || doc.hidden) return { kind: "error", reason: "capture-failed" };
   }
   const result = native
-    ? { screenshot: await native({ x, y, width, height }), omittedFrames: 0 }
+    ? { screenshot: await native({ x, y, width, height }) }
     : await browserCapture(view as Window & typeof globalThis, root, width, height, signal);
+  const { screenshot, ...omissions } = result ?? {};
   if (
-    !result?.screenshot ||
+    !screenshot ||
     signal.aborted ||
     doc.hidden ||
     (pane && (!pane.isConnected || itemId !== pane.dataset.stageItem))
@@ -241,8 +264,8 @@ export async function captureStage(
     return { kind: "error", reason: "capture-failed" };
   return {
     kind: "screenshot",
-    screenshot: result.screenshot,
+    screenshot,
+    ...omissions,
     ...(itemId ? { itemId } : {}),
-    ...(result.omittedFrames ? { omittedFrames: result.omittedFrames } : {}),
   };
 }

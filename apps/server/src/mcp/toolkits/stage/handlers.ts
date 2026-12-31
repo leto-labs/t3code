@@ -18,7 +18,7 @@ import * as StageService from "../../../stage/StageService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { assertFullAccess, loadCaller } from "../../threadAccess.ts";
-import { StageScreenshotToolkit, StageToolkit } from "./tools.ts";
+import { stageScreenshotNote, StageScreenshotToolkit, StageToolkit } from "./tools.ts";
 
 const summarize = ({ layout, activePane, rows, panes }: StageSnapshot) => ({
   layout,
@@ -152,9 +152,12 @@ export const layerScreenshot = McpToolAccess.toLayer(StageScreenshotToolkit, {
       if ((input.scope === "pane") !== (input.pane !== undefined))
         return yield* invalid("Give a pane number only for pane scope.");
       const stage = yield* StageService.StageService;
-      return yield* stage.actions
+      const result = yield* stage.actions
         .screenshot(thread.threadId, input)
         .pipe(Effect.mapError((error) => invalid(error.message)));
+      if (!result.omittedFrames) return result;
+      const panes = input.pane === undefined ? (result.omittedFramePanes ?? []) : [input.pane];
+      return { ...result, note: stageScreenshotNote(panes) };
     }),
   ),
 });

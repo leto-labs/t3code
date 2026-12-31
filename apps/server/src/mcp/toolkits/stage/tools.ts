@@ -325,6 +325,13 @@ const ChatNavigateTool = Tool.make("t3_chat_navigate", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+export function stageScreenshotNote(panes: readonly number[]) {
+  const where = panes.length
+    ? ` in ${panes.length === 1 ? "pane" : "panes"} ${panes.join(", ")}`
+    : "";
+  return `The user sees embedded content${where} normally, but this screenshot omits it and retrying won't capture it.`;
+}
+
 export const StageScreenshotTool = Tool.make("t3_stage_screenshot", {
   dependencies: shared.dependencies,
   failure: OrchestratorMcpFailure,
@@ -335,6 +342,7 @@ export const StageScreenshotTool = Tool.make("t3_stage_screenshot", {
     ...StageCaptureTarget.fields,
     itemId: Schema.optional(Schema.String),
     omittedFrames: Schema.optional(Schema.Int),
+    note: Schema.optional(Schema.String),
     screenshot: StageScreenshot,
   }),
 })

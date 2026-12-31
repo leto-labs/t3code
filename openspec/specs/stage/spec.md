@@ -972,3 +972,9 @@ seconds of dispatch. Images MUST NOT enter Stage snapshots, viewport reports or 
 
 - **WHEN** a capture is pending and that viewer leaves the thread
 - **THEN** the request fails and a late reply cannot satisfy a later request
+
+#### Scenario: a browser screenshot omits embedded content
+
+- **WHEN** a browser capture leaves out an HTML page, file frame or MCP app
+- **THEN** the image labels each omission without reading the frame
+- **AND** the reply names the affected Stage panes and explains that the user sees the content normally and a retry will omit it again
