@@ -1,11 +1,10 @@
 name: Fork
 
-# Fork branches check changes against their upstream tag. Fork release tags also
-# build and publish all platforms. Manual runs build the selected artifacts.
+# Fork release tags check changes against their upstream tag, then build and
+# publish all platforms. Manual runs build the selected artifacts. Local gates
+# guard branch pushes so WIP commits do not burn cloud CI runners.
 on:
   push:
-    branches:
-      - "fork/**"
     tags:
       - "v*.*.*-*"
       - "!v*-nightly.*"
