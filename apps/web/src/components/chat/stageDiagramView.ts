@@ -34,7 +34,7 @@ const middle = ({ left, top, width, height }: DOMRect): Point => ({
  */
 export function connectStageDiagram(
   view: HTMLElement,
-  /** The element in it that is as large as the drawing. */
+  /** The element in it that is as large as the drawing. The next one is as high as what is covered. */
   canvas: HTMLElement,
   initialScale: number,
   onZoom: (scale: number) => void,
@@ -111,7 +111,7 @@ export function connectStageDiagram(
     const { paddingTop, paddingBottom } = win.getComputedStyle(view);
     // As it is laid out, also in the middle of a glide.
     const { width, height } = win.getComputedStyle(svg);
-    const free = view.clientHeight - px(paddingTop) - px(paddingBottom) - 2 * FIT_MARGIN_PX;
+    const free = freeHeight() - px(paddingTop) - px(paddingBottom) - 2 * FIT_MARGIN_PX;
     const grown = Math.min(column.getBoundingClientRect().width / px(width), free / px(height));
     if (grown <= 0) return;
     setScale(Math.min(STAGE_SCALE.max, scale * grown));
@@ -181,6 +181,17 @@ export function connectStageDiagram(
         y + Math.max(...boxes.map(({ bottom }) => bottom)),
       ),
     };
+  };
+
+  /** Shows all of a drawing that has the room for it, but not for the margin around it as well. */
+  const showWhole = () => {
+    const svg = drawing();
+    const box = svg?.getBoundingClientRect();
+    if (!svg || !box || box.width > view.clientWidth || box.height > freeHeight()) return;
+    // The user has it where it is.
+    if (Object.values(room).some((side) => side > 0)) return;
+    const target = revealing([svg]);
+    if (target) view.scrollTo({ ...target, behavior: "instant" });
   };
 
   /** Makes a change, and moves on only for what was highlighted in view before it to stay there. */
@@ -345,13 +356,17 @@ export function connectStageDiagram(
     pinch !== null ||
     wheel !== null ||
     win.performance.now() - pannedAt < PAN_END_MS;
-  const unobserve = observeResize(view, () => {
+  let width = view.clientWidth;
+  // What comes to lie over the end of the pane changes the size of nothing else in it.
+  const unobserve = observeResize([view, canvas.nextElementSibling!], () => {
+    if (freeHeight() === height && view.clientWidth === width) return;
+    width = view.clientWidth;
     // It cannot scroll, so a wheel that turns over it holds nothing.
     if (fits && !pinch && !wheel) {
       height = freeHeight();
       fit();
     } else if (isHeld()) height = freeHeight();
-    else if (freeHeight() !== height) keepingHighlight(() => {});
+    else if (freeHeight() !== height) keepingHighlight(showWhole);
   });
   const { signal } = listening;
   view.addEventListener("wheel", handleWheel, { signal, passive: false });
@@ -384,7 +399,10 @@ export function connectStageDiagram(
       if (scroll) view.scrollTo({ ...scroll, behavior: "instant" });
       if (pinch || wheel) return;
       if (fits) fit();
-      else if (!isSameSource && !isHeld()) clearRoom();
+      else if (!isSameSource && !isHeld()) {
+        clearRoom();
+        showWhole();
+      }
     },
     fit() {
       dropGesture();

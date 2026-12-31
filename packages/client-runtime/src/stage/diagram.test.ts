@@ -37,7 +37,10 @@ it("reads the edges of a model it does not know as none", () => {
 it("scrolls to what is out of view, and keeps the middle where it was for a new size", () => {
   const at = { pane: 400, content: 1000, offset: 200 };
   expect(stageDiagramReveal(at, 250, 350)).toBe(200);
-  expect(stageDiagramReveal(at, 700, 800)).toBe(550);
+  // Only as far as it takes, from either side, and then no further.
+  expect(stageDiagramReveal(at, 700, 800)).toBe(416);
+  expect(stageDiagramReveal({ ...at, offset: 415.5 }, 700, 800)).toBe(415.5);
+  expect(stageDiagramReveal({ ...at, offset: 600 }, 300, 400)).toBe(284);
   // Larger than the pane, so its middle goes to the middle.
   expect(stageDiagramReveal(at, 300, 900)).toBe(400);
   expect(stageDiagramReveal(at, 0, 50)).toBe(0);

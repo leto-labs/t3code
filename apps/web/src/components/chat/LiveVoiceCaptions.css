@@ -49,8 +49,13 @@
     height: var(--stage-covered);
   }
 
-  /* Not padding around it, which a fitted diagram would shrink for. */
+  /* In the middle of what is left, so that one that fits there has nothing to scroll. */
   [data-stage-diagram-canvas] {
+    min-height: max(50%, 100% - var(--stage-covered));
     margin-bottom: var(--stage-covered);
+  }
+
+  [data-stage-diagram-covered] {
+    height: var(--stage-covered);
   }
 }

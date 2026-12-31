@@ -353,6 +353,7 @@ export default function StageDiagram({
             />
           </div>
         </div>
+        <div data-stage-diagram-covered className="self-start" />
       </div>
       {expanded ? (
         <ExpandedImageDialog

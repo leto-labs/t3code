@@ -193,10 +193,15 @@ export function stageDiagramZoomed(
 
 const DIAGRAM_REVEAL_MARGIN = 16;
 
-/** Where to scroll for what is at `from` to `to` in the content: nowhere if it is in view already. */
+/**
+ * Where to scroll for what is at `from` to `to` in the content: only as far as it takes, so nowhere if
+ * it is in view already. The middle of what is larger than the pane goes to the middle.
+ */
 export function stageDiagramReveal(scroll: StageDiagramScroll, from: number, to: number): number {
   const { pane, offset } = scroll;
-  if (from >= offset + DIAGRAM_REVEAL_MARGIN && to <= offset + pane - DIAGRAM_REVEAL_MARGIN)
-    return offset;
-  return scrolledTo(scroll, (from + to - pane) / 2);
+  const [last, first] = [from - DIAGRAM_REVEAL_MARGIN, to + DIAGRAM_REVEAL_MARGIN - pane];
+  if (first > last) return scrolledTo(scroll, (from + to - pane) / 2);
+  // A scroll position is rounded, and what was brought into view has to count as that.
+  if (offset > last + 1) return scrolledTo(scroll, last);
+  return offset < first - 1 ? scrolledTo(scroll, first) : offset;
 }

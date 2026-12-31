@@ -40,7 +40,7 @@ const MAX_DRAWN_SIDE = 8192;
 interface StageDiagramProps {
   readonly item: StageDiagramItem;
   readonly scale: number;
-  /** How much of its lower edge something else covers, which the end of a tall one can scroll clear of. */
+  /** How much of its lower edge something else covers. It is drawn in the middle of what is left. */
   readonly coveredBottom: number;
   readonly onScale: (scale: number) => void;
 }
@@ -168,12 +168,13 @@ function DrawnDiagram({
     diagram.status === "ready"
       ? Math.min(diagram.width, Math.max(windowWidth - 2 * PADDING, diagram.width * SMALLEST_SCALE))
       : 0;
+  const freeHeight = pane ? Math.max(pane.height / 2, pane.height - coveredBottom) : 0;
   const fitScale =
     onFitted && pane && diagram.status === "ready"
       ? Math.min(
           STAGE_SCALE.max,
           (pane.width - 2 * PADDING) / fitted,
-          ((pane.height - 2 * PADDING) * diagram.width) / diagram.height / fitted,
+          ((freeHeight - 2 * PADDING) * diagram.width) / diagram.height / fitted,
         )
       : null;
   const width = fitted * (fitScale ?? scale);
@@ -206,10 +207,11 @@ function DrawnDiagram({
     });
     const next = {
       x: along(pane.width, width, before.x.offset),
-      y: along(pane.height, height, before.y.offset),
+      y: along(freeHeight, height, before.y.offset),
     };
     const isFirst = before.x.drawing === 0;
     const isZoomed = before.x.drawing !== width || before.y.drawing !== height;
+    const isResized = isZoomed || before.y.pane !== freeHeight;
     let [x, y] = [before.x.offset, before.y.offset];
     if (!isFirst && isZoomed) {
       x = stageDiagramZoomed(before.x, next.x);
@@ -225,13 +227,13 @@ function DrawnDiagram({
       );
     };
     const isNew = highlight !== revealed.current;
-    // What was in view before a zoom stays in view, and what is new comes into view.
+    // What was in view before a zoom or the captions stays in view, and what is new comes into view.
     const wasInView =
       bounds !== null &&
       !isFirst &&
       reveal(before.x, before.x.offset, bounds.left, bounds.right) === before.x.offset &&
       reveal(before.y, before.y.offset, bounds.top, bounds.bottom) === before.y.offset;
-    if (bounds && moving.current.size === 0 && (isNew || (isZoomed && wasInView))) {
+    if (bounds && moving.current.size === 0 && (isNew || (isResized && wasInView))) {
       x = reveal(next.x, x, bounds.left, bounds.right);
       y = reveal(next.y, y, bounds.top, bounds.bottom);
     }
@@ -242,7 +244,7 @@ function DrawnDiagram({
     pending.current = isZoomed ? { x, y } : {};
     columns.current?.scrollTo({ x, animated });
     rows.current?.scrollTo({ y, animated });
-  }, [pane, drawnSvg, width, height, highlight, reducedMotion]);
+  }, [pane, freeHeight, drawnSvg, width, height, highlight, reducedMotion]);
 
   if (diagram.status === "error") {
     const message =
@@ -293,7 +295,7 @@ function DrawnDiagram({
       className="flex-1"
       contentContainerStyle={{
         flexGrow: 1,
-        paddingBottom: pane !== null && height + 2 * PADDING > pane.height ? coveredBottom : 0,
+        paddingBottom: coveredBottom,
       }}
       scrollEventThrottle={16}
       onLayout={({ nativeEvent: { layout } }) =>

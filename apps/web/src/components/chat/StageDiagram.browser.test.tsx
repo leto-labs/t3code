@@ -5,6 +5,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
+import "./LiveVoiceCaptions.css";
 import { fakeTimers, render } from "../../../test/render";
 
 import StageDiagram from "./StageDiagram";
@@ -402,6 +403,36 @@ it("keeps a highlight in view when a call takes the end of the pane", async () =
   const { scrollTop } = view;
   expect(scrollPages(screen.container, { direction: "down", pages: 1 })).toBe(true);
   await vi.waitFor(() => expect(view.scrollTop).toBeGreaterThan(scrollTop + 50));
+});
+
+it("shows a diagram whole above a call's captions, and moves a taller one no further than its node", async () => {
+  const shown = (node: string, height: number, room = 200) => (
+    <div data-preview-panel-mode="inline" style={{ ["--captions-room" as string]: `${room}px` }}>
+      <span data-live-voice-captions-at-end />
+      <div data-stage-last-row>{pane({ source: ROWS, height, highlightNodes: [node] })}</div>
+    </div>
+  );
+  await using screen = await render(shown("A", 1000));
+  await vi.waitFor(() => expect(screen.container.querySelector("svg.pele")).not.toBeNull());
+  const view = viewOf(screen.container);
+  const box = (id: string) => {
+    settle(screen.container);
+    const { top, bottom } = nodeBox(screen.container, id);
+    return {
+      top: top - view.getBoundingClientRect().top,
+      bottom: bottom - view.getBoundingClientRect().top,
+    };
+  };
+  const first = box("A");
+  expect(first.top).toBeGreaterThan(0);
+  expect(box("H").bottom).toBeLessThan(view.clientHeight - 200);
+  await screen.rerender(shown("H", 1000));
+  expect(box("A")).toEqual(first);
+
+  await screen.rerender(shown("H", 700));
+  await vi.waitFor(() => expect(box("H").bottom).toBeCloseTo(view.clientHeight - 200 - 16, -0.5));
+  await screen.rerender(shown("H", 700, 300));
+  await vi.waitFor(() => expect(box("H").bottom).toBeCloseTo(view.clientHeight - 300 - 16, -0.5));
 });
 
 it("fits all of a diagram until the user moves it, and moves one that fits", async () => {

@@ -174,15 +174,26 @@ labeled button MUST expand a diagram, on the Stage, in the chat and in a file.
 
 ### Requirement: moving to highlighted nodes
 
-When the highlight changes and its nodes are not all in view, the pane MUST move there smoothly, with
-their middle in its middle where they do not fit. It MUST NOT move when they are in view, or while the
-user is panning. When the diagram changes too, both MUST be one motion.
+When the highlight changes and its nodes are not all in view, the pane MUST move there smoothly and no
+further than they need, with their middle in its middle where they do not fit. It MUST NOT move when they
+are in view, or while the user is panning. When the diagram changes too, both MUST be one motion.
 
 #### Scenario: a walk through a zoomed diagram
 
 - **WHEN** a diagram is zoomed in and the agent highlights a node outside the pane
 - **THEN** the pane glides to that node
 - **AND** highlighting its neighbor in view next moves nothing
+
+### Requirement: a diagram above a call's captions
+
+A diagram MUST be drawn in the middle of the height that captions and a call's controls leave free, at
+its own scale. One that fits there MUST be shown whole and MUST NOT move from step to step. A fitted one
+MUST fit there. A highlight in view MUST stay in view when captions appear or grow.
+
+#### Scenario: the last node of a diagram that fits
+
+- **WHEN** large captions show and the agent highlights the last node of a diagram that fits above them
+- **THEN** nothing moves, and the first node stays in view
 
 ### Requirement: clean diagrams by default
 
