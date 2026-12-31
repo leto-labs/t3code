@@ -1478,6 +1478,12 @@ normal by default and kept on the device. They MUST always show the last lines w
 large, and four of a muted reply. This holds at every font size of the system and while words come in. What the
 user said stays above the reply only where both fit whole.
 
+#### Scenario: choosing the captions on a phone
+
+- **WHEN** the user presses Captions in the call's controls
+- **THEN** off has crossed-out captions beside it, and normal and large a letter that grows with them
+- **AND** a check marks the choice, and the button itself is crossed out and lit while captions are off
+
 #### Scenario: a reply longer than the captions
 
 - **WHEN** a reply of six lines is heard, also at the largest font size of Android

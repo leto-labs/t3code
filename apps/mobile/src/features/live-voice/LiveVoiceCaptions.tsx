@@ -77,6 +77,9 @@ export function LiveVoiceCaptions({ target }: { readonly target: LiveVoiceTarget
   );
 }
 
+/** A letter grows with the size of the words. */
+const SYMBOLS = { off: "captions.off", normal: "letter.small", large: "letter.large" } as const;
+
 /** Turns the captions of voice calls on this phone off and on, and sets their size. Wraps its button. */
 export function LiveVoiceCaptionsMenu({
   children,
@@ -102,6 +105,7 @@ export function LiveVoiceCaptionsMenu({
       actions={LIVE_VOICE_CAPTIONS_SIZES.map((id) => ({
         id,
         title: labels[id],
+        image: SYMBOLS[id],
         state: id === size ? ("on" as const) : ("off" as const),
       }))}
       onPressAction={({ nativeEvent }) => {

@@ -381,7 +381,11 @@ function CallControls({ active }: { readonly active: ActiveCall }) {
         onPress={() => call.setMicrophoneMuted(!view.microphoneMuted)}
       />
       <LiveVoiceCaptionsMenu className="flex-1 rounded-full active:opacity-70">
-        <PillFace icon="captions.bubble" label={gt`Captions`} isLit={captions === "off"} />
+        <PillFace
+          icon={captions === "off" ? "captions.off" : "captions.bubble"}
+          label={gt`Captions`}
+          isLit={captions === "off"}
+        />
       </LiveVoiceCaptionsMenu>
       <CallPill
         icon={areRepliesMuted ? "speaker.slash" : "speaker.wave.2"}

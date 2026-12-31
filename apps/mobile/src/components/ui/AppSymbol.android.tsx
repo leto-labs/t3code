@@ -130,7 +130,10 @@ import IconVolumeOff from "@tabler/icons-react-native/IconVolumeOff";
 import IconPlus from "@tabler/icons-react-native/IconPlus";
 import IconPresentation from "@tabler/icons-react-native/IconPresentation";
 import IconQrcode from "@tabler/icons-react-native/IconQrcode";
-import IconBadgeCc from "@tabler/icons-react-native/IconBadgeCc";
+import IconSubtitles from "@tabler/icons-react-native/IconSubtitles";
+import IconSubtitlesOff from "@tabler/icons-react-native/IconSubtitlesOff";
+import IconLetterA from "@tabler/icons-react-native/IconLetterA";
+import IconLetterASmall from "@tabler/icons-react-native/IconLetterASmall";
 import IconQuote from "@tabler/icons-react-native/IconQuote";
 import IconRefresh from "@tabler/icons-react-native/IconRefresh";
 import IconRobot from "@tabler/icons-react-native/IconRobot";
@@ -325,7 +328,10 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "text.alignleft": IconAlignLeft,
   "text.bubble": IconMessage,
   "quote.bubble": IconQuote,
-  "captions.bubble": IconBadgeCc,
+  "captions.bubble": IconSubtitles,
+  "captions.off": IconSubtitlesOff,
+  "letter.small": IconLetterASmall,
+  "letter.large": IconLetterA,
   "questionmark.bubble": IconMessageCircleQuestion,
   "questionmark.circle.fill": IconHelpCircleFilled,
   "checkmark.shield": IconShieldCheck,
@@ -361,7 +367,10 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
     | "git.issue"
     | "file.diff"
     | "robot"
-    | "user.exclamation",
+    | "user.exclamation"
+    | "captions.off"
+    | "letter.small"
+    | "letter.large",
     Icon
   >
 >;
@@ -374,7 +383,10 @@ const SF_ICON_LOOKUP: Partial<
     | "git.issue"
     | "file.diff"
     | "robot"
-    | "user.exclamation",
+    | "user.exclamation"
+    | "captions.off"
+    | "letter.small"
+    | "letter.large",
     Icon
   >
 > = ANDROID_ICON_BY_SF_SYMBOL;

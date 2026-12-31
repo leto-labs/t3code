@@ -9,6 +9,9 @@ import IconGitPullRequest from "@tabler/icons-react-native/IconGitPullRequest";
 import IconFileDiff from "@tabler/icons-react-native/IconFileDiff";
 import IconRobot from "@tabler/icons-react-native/IconRobot";
 import IconUserExclamation from "@tabler/icons-react-native/IconUserExclamation";
+import IconSubtitlesOff from "@tabler/icons-react-native/IconSubtitlesOff";
+import IconLetterA from "@tabler/icons-react-native/IconLetterA";
+import IconLetterASmall from "@tabler/icons-react-native/IconLetterASmall";
 import { SymbolView as ExpoSymbolView } from "expo-symbols";
 import { withUniwind } from "uniwind";
 import type { AppSymbolViewProps } from "./AppSymbol.android";
@@ -28,6 +31,9 @@ const CUSTOM_ICONS = {
   "git.issue": IconCircleDot,
   robot: IconRobot,
   "user.exclamation": IconUserExclamation,
+  "captions.off": IconSubtitlesOff,
+  "letter.small": IconLetterASmall,
+  "letter.large": IconLetterA,
 };
 
 function AppSymbolView(props: AppSymbolViewProps) {
