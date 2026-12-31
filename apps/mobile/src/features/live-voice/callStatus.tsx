@@ -25,7 +25,7 @@ export const isCallConnected = ({ view }: ActiveCall) =>
 /** Screen readers tell of the connection, and leave the turns of a call to its voices. */
 export const callLiveRegion = (active: ActiveCall) => (isCallConnected(active) ? "none" : "polite");
 
-function useCallThreadName({ call, target }: Pick<ActiveCall, "call" | "target">) {
+export function useCallThreadName({ call, target }: Pick<ActiveCall, "call" | "target">) {
   const gt = useGT();
   const { environmentId, threadId, title } = call.request;
   const isFirst = target.environmentId === environmentId && target.threadId === threadId;

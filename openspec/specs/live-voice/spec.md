@@ -3084,6 +3084,25 @@ that cannot be used MUST be dimmed where it is. End MUST work in every state.
 - **THEN** the second row stays open, with a lit Resume where Hold was
 - **AND** Mute and More are dimmed in their places
 
+### Requirement: three views of a call on Android
+
+A call MUST open in a view of its own with the thread's title, project, agent and model, the microphone's
+level, what is going on, and the last words in large type that scrolls. The dock MUST switch between Call,
+Stage and Chat by symbols that screen readers can name. Something new on the Stage MUST bring it to the front.
+Closing it MUST lead back to the view before. Back MUST go from the Stage to that view and from Call to Chat,
+and MUST never end the call.
+
+#### Scenario: the agent shows a file during a call
+
+- **WHEN** the agent opens a file on the Stage while the user is in the Call view
+- **THEN** the Stage takes the page, with the dock below it
+- **AND** Back returns to the Call view
+
+#### Scenario: nothing is on the Stage
+
+- **WHEN** the thread has nothing on its Stage
+- **THEN** the Stage's symbol is dimmed in its place
+
 ### Requirement: the dock makes room for the page
 
 On the Stage and in the chat, the dock MUST start as a strip without buttons that says whether the microphone
@@ -3104,7 +3123,7 @@ While the user types, the strip MUST lie between the composer and the keyboard.
 ### Requirement: a call away from its thread on Android
 
 Away from the call's thread, the strip MUST stay at the bottom, above the tab bar. A tap on it MUST lead to that
-thread.
+thread and the Call view.
 
 #### Scenario: the user looks something up in Settings
 

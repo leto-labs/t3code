@@ -60,6 +60,7 @@ import { environmentSession } from "../../state/session";
 import { useThreadStructureValue } from "../../state/use-thread-detail";
 import { runSpeech } from "../voice-input/voiceDestination";
 import { createVoiceRecordingPermission } from "../voice-input/voiceRecordingPermission";
+import { setCallPlace } from "./callPlace";
 import { createNativeCrashReport, parseNativeCrash } from "./nativeCrash";
 import { type NativeStreamingAudio, openStreamingAudio } from "./streamingAudio";
 
@@ -606,6 +607,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       if (leg !== null) void module.setThread?.(leg.id, name).catch(() => {});
     },
     captionsFor: (on: LiveVoiceTarget) => createLiveVoiceCaptions(registry, on),
+    getLatestWords: (on: LiveVoiceTarget) => registry.getLatestWords(on),
     reportStagePaint: registry.reportStagePaint,
     reportThreadShown: registry.reportThreadShown,
     configure: registry.configure,
@@ -814,6 +816,7 @@ export async function startCall(request: MobileLiveVoiceRequest) {
   if (native === null || current !== null) return;
   const call = createCall(native, request);
   current = call;
+  setCallPlace(request, "call");
   unsubscribe = call.subscribe(publish);
   await connect(call, call.start);
 }

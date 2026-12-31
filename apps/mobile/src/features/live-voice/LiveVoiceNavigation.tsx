@@ -8,12 +8,13 @@ import { rootNavigationRef } from "../../lib/rootNavigation";
 import { CallDock, useHasTabBarStrip } from "./CallDock";
 import { useCallPlace } from "./callPlace";
 import { CallNotificationName } from "./callStatus";
+import { CallView } from "./CallView";
 import { supportsLiveVoice, useMobileLiveVoice } from "./liveVoice";
 
 /** The app above a call's dock, which takes its own room so that nothing covers it. */
 export function LiveVoiceNavigation({ children }: { readonly children: ReactNode }) {
   const active = useMobileLiveVoice();
-  const place = useCallPlace(active?.target);
+  const { place, hasStage } = useCallPlace(active?.target);
   const { bottom } = useSafeAreaInsets();
   const hasTabBarStrip = useHasTabBarStrip();
   const isOnCall = active !== null;
@@ -23,11 +24,20 @@ export function LiveVoiceNavigation({ children }: { readonly children: ReactNode
     [isOnCall, bottom, stripHeight],
   );
   if (!supportsLiveVoice) return children;
+  const isCallView = active !== null && place === "call";
   return (
     <View className="flex-1 bg-header">
-      <KeyboardDockContext value={keyboardDock}>
-        <SafeAreaProvider>{children}</SafeAreaProvider>
-      </KeyboardDockContext>
+      <View className="flex-1">
+        <View
+          className="flex-1"
+          importantForAccessibility={isCallView ? "no-hide-descendants" : "auto"}
+        >
+          <KeyboardDockContext value={keyboardDock}>
+            <SafeAreaProvider>{children}</SafeAreaProvider>
+          </KeyboardDockContext>
+        </View>
+        {isCallView ? <CallView active={active} /> : null}
+      </View>
       {active === null ? null : <CallNotificationName call={active.call} target={active.target} />}
       {active === null || (hasTabBarStrip && place === null) ? null : (
         // Menus ask whether their page is in front, which outside the navigator is always so.
@@ -35,6 +45,7 @@ export function LiveVoiceNavigation({ children }: { readonly children: ReactNode
           <CallDock
             active={active}
             place={place}
+            hasStage={hasStage}
             bottomInset={bottom}
             onStripHeight={setStripHeight}
           />

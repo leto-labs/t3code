@@ -128,6 +128,7 @@ import IconWaveSine from "@tabler/icons-react-native/IconWaveSine";
 import IconVolume from "@tabler/icons-react-native/IconVolume";
 import IconVolumeOff from "@tabler/icons-react-native/IconVolumeOff";
 import IconPlus from "@tabler/icons-react-native/IconPlus";
+import IconPresentation from "@tabler/icons-react-native/IconPresentation";
 import IconQrcode from "@tabler/icons-react-native/IconQrcode";
 import IconBadgeCc from "@tabler/icons-react-native/IconBadgeCc";
 import IconQuote from "@tabler/icons-react-native/IconQuote";
@@ -334,6 +335,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "bubble.left": IconMessage,
   "plus.bubble": IconMessagePlus,
   "ellipsis.bubble": IconMessageDots,
+  "rectangle.inset.filled.and.person.filled": IconPresentation,
   robot: IconRobot,
   "user.exclamation": IconUserExclamation,
   "text.word.spacing": IconLetterSpacing,

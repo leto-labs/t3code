@@ -11,10 +11,11 @@ import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { useQuietThreadShellSelector } from "../../state/entities";
 import { useSoftKeyboardShowing } from "../keyboard/useSoftKeyboardShowing";
 import { CallMeter } from "./CallMeter";
 import { LiveVoiceCaptionsMenu } from "./LiveVoiceCaptions";
-import { type CallPlace, useIsOnTop } from "./callPlace";
+import { type CallPlace, setCallPlace, useIsOnTop } from "./callPlace";
 import {
   type ActiveCall,
   CallBadges,
@@ -94,7 +95,7 @@ function CallStrip(props: {
             type="monochrome"
           />
         )}
-        {isLive ? <CallMeter call={active.call} target={active.target} /> : null}
+        {isLive ? <CallMeter call={active.call} target={active.target} size="strip" /> : null}
         <View className="min-w-0 flex-1">
           <CallStatusText active={active} status={status} className="text-sm" />
         </View>
@@ -181,6 +182,72 @@ function CallPill({
     >
       <PillFace {...look} />
     </Pressable>
+  );
+}
+
+function PlaceSwitcher(props: {
+  readonly target: ActiveCall["target"];
+  readonly place: CallPlace;
+  readonly hasStage: boolean;
+  readonly onSelect: (place: CallPlace) => void;
+}) {
+  const gt = useGT();
+  // The other two views hide the card that asks.
+  const isChatWaiting = useQuietThreadShellSelector(
+    props.target,
+    (thread) => thread !== null && (thread.hasPendingApprovals || thread.hasPendingUserInput),
+  );
+  const places = [
+    { place: "call", icon: "phone", label: gt({ context: "view of a voice call" })`Call` },
+    {
+      place: "stage",
+      icon: "rectangle.inset.filled.and.person.filled",
+      label: gt`Stage`,
+    },
+    {
+      place: "chat",
+      icon: "bubble.left",
+      label: isChatWaiting
+        ? gt`Chat, waiting for you`
+        : gt({ context: "view of a voice call" })`Chat`,
+    },
+  ] as const;
+  return (
+    <View
+      accessibilityRole="tablist"
+      className="h-10 flex-row gap-3 rounded-full bg-foreground/5 p-[3px]"
+    >
+      {places.map(({ place, icon, label }) => {
+        const isSelected = place === props.place;
+        const isDisabled = place === "stage" && !props.hasStage;
+        return (
+          <Pressable
+            key={place}
+            accessibilityRole="tab"
+            accessibilityLabel={label}
+            accessibilityState={{ selected: isSelected, disabled: isDisabled }}
+            disabled={isDisabled}
+            hitSlop={{ top: 4, bottom: 4 }}
+            className={cn(
+              "flex-1 items-center justify-center rounded-full active:opacity-70",
+              isSelected && "bg-foreground/15",
+            )}
+            style={isDisabled ? { opacity: 0.4 } : undefined}
+            onPress={() => props.onSelect(place)}
+          >
+            <SymbolView
+              name={icon}
+              size={20}
+              tintColorClassName={isSelected ? "accent-icon" : "accent-icon-muted"}
+              type="monochrome"
+            />
+            {place === "chat" && isChatWaiting ? (
+              <View className="absolute top-1 h-2 w-2 translate-x-3.5 rounded-full bg-warning-foreground" />
+            ) : null}
+          </Pressable>
+        );
+      })}
+    </View>
   );
 }
 
@@ -280,6 +347,7 @@ export function CallDock(props: {
   readonly active: ActiveCall;
   /** Null away from the call's thread, where the dock is only the way back. */
   readonly place: CallPlace | null;
+  readonly hasStage: boolean;
   readonly bottomInset: number;
   /** Tells how much of the keyboard's upper edge the strip takes, which grows with the font. */
   readonly onStripHeight: (height: number) => void;
@@ -291,17 +359,17 @@ export function CallDock(props: {
     place,
     isKeyboardShowing,
     isOpen: false,
-    isMore: false,
+    isMore: place === "call",
   });
   if (shown.place !== place || shown.isKeyboardShowing !== isKeyboardShowing)
-    // Each page starts out with as much room as it can have.
+    // Each view starts out with the controls that it has room for.
     setShown({
       place,
       isKeyboardShowing,
       isOpen: shown.place === place && !isKeyboardShowing && shown.isOpen,
-      isMore: shown.place === place && shown.isMore,
+      isMore: shown.place === place ? shown.isMore : place === "call",
     });
-  const isOpen = place !== null && shown.isOpen;
+  const isOpen = place === "call" || (place !== null && shown.isOpen);
   const isMore = shown.isMore || active.view.state === "held";
 
   const setOpen = (next: boolean) => {
@@ -316,20 +384,30 @@ export function CallDock(props: {
     <KeyboardStickyView offset={{ closed: 0, opened: bottomInset }}>
       <GestureDetector gesture={swipe(setOpen)}>
         <View collapsable={false} className="border-t border-header-border bg-header">
-          <CallStrip
-            active={active}
-            isOpen={isOpen}
-            accessibilityLabel={place === null ? gt`Back to the call` : gt`Call controls`}
-            {...(isOpen ? {} : { paddingBottom: bottomInset })}
-            onHeight={props.onStripHeight}
-            onPress={() => setOpen(!isOpen)}
-          />
-          {isOpen ? (
+          {place === "call" ? (
+            <View className="h-3" />
+          ) : (
+            <CallStrip
+              active={active}
+              isOpen={isOpen}
+              accessibilityLabel={place === null ? gt`Back to the call` : gt`Call controls`}
+              {...(isOpen ? {} : { paddingBottom: bottomInset })}
+              onHeight={props.onStripHeight}
+              onPress={() => setOpen(!isOpen)}
+            />
+          )}
+          {isOpen && place !== null ? (
             <Animated.View
               entering={FadeInDown.duration(160)}
               className="w-full max-w-[448px] gap-3 self-center px-4"
               style={{ paddingBottom: bottomInset + 8 }}
             >
+              <PlaceSwitcher
+                target={active.target}
+                place={place}
+                hasStage={props.hasStage}
+                onSelect={(next) => setCallPlace(active.target, next)}
+              />
               <CallControls
                 active={active}
                 isMore={isMore}
@@ -345,6 +423,7 @@ export function CallDock(props: {
 
 function showCall({ target }: ActiveCall) {
   void KeyboardController.dismiss();
+  setCallPlace(target, "call");
   showCalledThread(target);
 }
 

@@ -14,7 +14,7 @@ What you both say is saved in the thread once. When you ask for work, your words
 
 **Mute replies** turns the voice of the replies off and on during a Streaming call. The call still hears you, and its answers appear in the thread and in the [captions over the Stage](#use-the-stage-during-a-call) as fast as the agent writes them. A long answer goes on at a pace you can read, and the last one stays until you speak again. No speech is made of them, so they cost nothing. The voice is back with the next reply after you turn it on. T3 Code keeps your choice on this device. Codex Live calls always speak.
 
-During a call, one small pill above the composer shows your microphone, with how loud it is, and what the call is doing, and has all of its buttons. Press the microphone to mute it. The pill says **Working** and for how long while T3 works on what you asked, and **Speaking** while you hear a reply, or **Answering** while a muted one goes on. On Android, the strip at the bottom shows the same.
+During a call, one small pill above the composer shows your microphone, with how loud it is, and what the call is doing, and has all of its buttons. Press the microphone to mute it. The pill says **Working** and for how long while T3 works on what you asked, and **Speaking** while you hear a reply, or **Answering** while a muted one goes on. On Android, the Call view and the strip at the bottom show the same.
 
 For more room, press **Hide composer** in the pill. What you typed stays, and the composer is back when you press **Show composer**, just start typing, or end the call. It also comes back when the agent needs an answer from you. You can choose a shortcut for it, **Composer: Show or Hide During a Call**, in **Settings → Keybindings**. In a narrow window, some buttons are behind **⋯**.
 
@@ -66,7 +66,7 @@ If the call has dropped, press **Call** on the same thread. T3 tries to recover 
 
 ## On Android
 
-**Mute**, **More** and **End** are always at the bottom, and **More** adds **Captions**, **Replies** and **Hold**. The controls start out as a strip that shows your microphone and what the call is doing: tap it or swipe up to open them, and tap it again or swipe down to close them. Anywhere else in T3 Code, tap the strip to get back to the call. Going back never ends it.
+A call opens in a view of its own, with the last words in large type. **Mute**, **More** and **End** are always at the bottom, and **More** adds **Captions**, **Replies** and **Hold**. The three symbols above them switch between the call, the Stage and the chat. On the Stage and in the chat, the controls shrink to a strip that shows your microphone and what the call is doing: tap it or swipe up to open them, and tap it again or swipe down to close them. Anywhere else in T3 Code, tap the strip to get back to the call. Going back never ends it.
 
 A call goes on when you lock the phone or switch to another app. Its notification shows the thread you talk about, whether your microphone is on, and how long the call has lasted. It has buttons to hang up, to **Mute** and **Unmute** your microphone, and to **Hold** and **Resume** the call, also on the lock screen. If you hide sensitive notifications on the lock screen in Android's settings, it shows **Voice call** there instead of the thread's name, and Android asks you to unlock before it shows the buttons. Swiping T3 Code away from your recent apps ends the call.
 
@@ -131,6 +131,6 @@ Open **Settings → Voice → Live voice** to turn calls off or choose:
 
 Codex Live also has these settings:
 
-- **Account**: **Automatic** prefers a Codex Auto pool and uses the account with the most room left. To see which account it picked, point at what the call is doing in its pill.
+- **Account**: **Automatic** prefers a Codex Auto pool and uses the account with the most room left. To see which account it picked, point at what the call is doing in its pill, or on Android open the Call view.
 - **Account voice**: Shows the voice you hear. Codex takes it from the ChatGPT account the call runs on, so change it in ChatGPT, then start a new call. If the accounts a call can use have different voices, the settings list each one so you can align them. A green dot marks the seat in use.
 - **Requested model**: Leave it on **Codex default** unless you want to try another one. Codex does not say which model it ends up using.
