@@ -50,6 +50,8 @@ export type AndroidAnchoredMenuProps = {
   readonly hitSlop?: PressableProps["hitSlop"];
   readonly className?: string;
   readonly style?: StyleProp<ViewStyle>;
+  readonly clearAbove?: number | undefined;
+  readonly isRaised?: boolean | undefined;
   readonly children: ReactNode | ((open: () => void) => ReactNode);
 };
 
@@ -153,6 +155,7 @@ function extractTriggerAccessibility(
 }
 
 export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
+  const { clearAbove = 0 } = props;
   const { scale, menuWidth: desiredMenuWidth, menuItemHeight } = useAndroidControlSizing();
   const [anchor, setAnchor] = useState<AnchorSnapshot | null>(null);
   const [path, setPath] = useState<readonly MenuAction[]>([]);
@@ -177,7 +180,13 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
 
   const open = () => {
     anchorNode?.measureInWindow((x, y, width, height) => {
-      setAnchor({ x, y, width, height, keyboardWasVisible: keyboardVisible });
+      setAnchor({
+        x,
+        y: y - clearAbove,
+        width,
+        height: height + clearAbove,
+        keyboardWasVisible: keyboardVisible,
+      });
     });
   };
 
@@ -258,7 +267,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
         // Compose aligns to the trigger's start if it fits; hinge-safe triggers keep menus on their side.
         anchor={{
           x: windowHinge ? left - local.x : 0,
-          y: 0,
+          y: -clearAbove,
           width: windowHinge ? menuWidth : local.width,
           height: local.height,
         }}
@@ -266,6 +275,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
         actions={levelActions}
         title={props.title}
         parent={parent}
+        isRaised={props.isRaised}
         onPress={onPressItem}
         onBack={() => setPath((current) => current.slice(0, -1))}
         onClose={close}

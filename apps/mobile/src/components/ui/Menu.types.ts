@@ -13,4 +13,8 @@ export type MenuProps = Omit<ComponentProps<typeof MenuView>, "children" | "them
   > & {
     readonly children: ReactNode;
     readonly className?: string;
+    /** Android only: how far above the trigger the menu leaves everything in view. */
+    readonly clearAbove?: number;
+    /** Android only: stands out where a menu lies over the page and the frame of a dark theme. */
+    readonly isRaised?: boolean;
   };

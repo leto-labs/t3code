@@ -456,7 +456,8 @@ listening. A screen reader MUST NOT read the changes out over the call.
 While a call is live, web, desktop and Android MUST always show whether the microphone is on or muted, and
 its level while it is on. What the call is doing MUST be shown beside that and never in its place. While the
 agent works, it MUST say for how long, since the request, if the server tells. That MUST change at most once
-a second. On web and desktop, the button that mutes the microphone MUST show both itself.
+a second. The button that mutes the microphone MUST show both itself, as it does on Android while the controls
+are open.
 
 #### Scenario: the agent works for a while
 
@@ -3149,7 +3150,8 @@ own action in the app and end with the call.
 The Android app MUST keep the controls of a call in one dock below every page. The dock MUST have room of its
 own, so that it covers nothing and nothing in the window covers it. Its lowest row MUST be Mute, Captions,
 Replies and End. These MUST never move, change places or go. One that cannot be used MUST be dimmed where it
-is. End MUST work in every state. The dock MUST NOT offer to hold a call.
+is. End MUST work in every state. The dock MUST NOT offer to hold a call. Every view MUST have the open controls
+at the same height.
 
 #### Scenario: a call connects
 
@@ -3161,10 +3163,28 @@ is. End MUST work in every state. The dock MUST NOT offer to hold a call.
 - **WHEN** a call cannot mute its replies
 - **THEN** Replies is dimmed between Captions and End
 
+#### Scenario: a view without captions
+
+- **WHEN** the user is in the chat or away from the call's thread
+- **THEN** Captions is dimmed in its place, and screen readers hear that only the call and the Stage show them
+
+### Requirement: Mute shows the speech on Android
+
+While a call hears the user or talks, Mute MUST have the colour of speech, and fill from below with the level of
+the microphone. While the agent works it MUST have the look of the other buttons, and still show the level. Muted
+MUST look as it does without speech. It MUST keep its name. Nothing may move in it while nobody speaks.
+
+#### Scenario: a request during a call
+
+- **WHEN** the user asks for something, the agent works on it, and the call tells the result
+- **THEN** Mute is blue, then plain, then blue again
+- **AND** neither it nor any other button moves
+
 ### Requirement: the way back to a held call on Android
 
 On Android, only a phone call or another app that takes the sound holds a call. The dock MUST then have one
-wide Resume that says so in plain words, above the other controls, and in the strip while they are put away.
+wide Resume that says so in plain words, above the other controls, and in the strip while they are put away. It
+MUST be as quiet as they are and 48 dp high.
 The notification MUST have Resume in the place of Mute. The call MUST NOT resume by itself once the sound is
 free, since that would open the microphone without a press.
 
@@ -3211,8 +3231,8 @@ and MUST never end the call.
 
 ### Requirement: the dock makes room for the page
 
-On the Stage and in the chat, a tap on the strip above the controls or a swipe down MUST put them away, so that
-only the strip is left. Another tap or a swipe up MUST bring them back. A call MUST start with them open, and
+On the Stage and in the chat, a tap on the handle above the controls or a swipe down MUST put them away, so that
+only the strip is left. A tap on that or a swipe up MUST bring them back. A call MUST start with them open, and
 the user's choice MUST hold for both views until the call ends. Neither time nor a touch on the page may change
 it. While the user types, the strip alone MUST lie between the composer and the keyboard.
 
@@ -3227,6 +3247,12 @@ it. While the user types, the strip alone MUST lie between the composer and the 
 - **THEN** only the strip is left, directly above the keyboard and below the composer
 - **AND** the controls are back once the keyboard is gone
 
+#### Scenario: a state that Mute cannot show
+
+- **WHEN** the call connects, reconnects or ends, or has worked for ten seconds, while the controls are open
+- **THEN** the handle's row says so beside the handle, and nothing moves
+- **AND** the row is empty in all other states
+
 #### Scenario: a tap on the Stage
 
 - **WHEN** the user taps a fold, a page or a diagram on the Stage
@@ -3234,10 +3260,11 @@ it. While the user types, the strip alone MUST lie between the composer and the 
 
 ### Requirement: the Stage during a call on Android
 
-During a call, the Stage's page on Android MUST have no bar at its top. From top to bottom it MUST have the item,
-the captions, a diagram's zoom buttons, the tabs and the call's controls. The tabs MUST be 48 dp high to the
-touch, and stay where they are while captions come and go. An item alone MUST have its name in their place. A
-Stage beside the thread, and one without a call, MUST keep its bar and its tabs at the top.
+During a call, the Stage's page on Android MUST have no bar at its top. From top to bottom it MUST have a
+diagram's zoom buttons, the item, the captions, the tabs and the call's controls. The tabs MUST be 48 dp high to
+the touch, 40 dp right above the handle, and stay where they are while captions come and go. An item alone MUST have its name in their place, a
+diagram beside its zoom buttons. A Stage beside the thread, and one without a call, MUST keep its bar and its
+tabs at the top.
 
 #### Scenario: the agent goes to another item
 
@@ -3256,10 +3283,10 @@ Stage beside the thread, and one without a call, MUST keep its bar and its tabs 
 
 ### Requirement: the strip of a call on Android
 
-The strip MUST have the microphone, its level and what is going on together in the middle of the window, and the
-arrow at the edge. The microphone and the level MUST keep their places while the words change. Muted, held and
-reconnecting MUST be plain in it, as MUST a request in the chat, a child agent's too, while the chat is out of
-view.
+The strip is there while the controls are put away. It MUST have the microphone, its level and what is going on
+together in the middle of the window while the call listens, and the arrow at the edge. The microphone and the
+level MUST keep their places while the words change. Muted, held and reconnecting MUST be plain in it, as MUST a
+request in the chat, a child agent's too, while the chat is out of view.
 
 #### Scenario: a turn of the call
 

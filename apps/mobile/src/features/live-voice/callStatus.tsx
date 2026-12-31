@@ -47,9 +47,12 @@ export function useCallStatus(active: ActiveCall) {
   const activity = useMobileLiveVoiceActivity(active);
   const isMuted = useLiveVoiceRepliesMuted() && isStreamingCall(active.view);
   const { state, reconnecting, microphoneMuted } = active.view;
-  if (state === "stopping") return { words: gt`Ending call`, tone: "plain" } as const;
-  if (state === "starting") return { words: gt`Connecting`, tone: "plain" } as const;
-  if (reconnecting) return { words: gt`Reconnecting`, tone: "warning" } as const;
+  if (state === "stopping")
+    return { words: gt({ context: "voice call status" })`Ending`, tone: "plain" } as const;
+  if (state === "starting")
+    return { words: gt({ context: "voice call status" })`Connecting`, tone: "plain" } as const;
+  if (reconnecting)
+    return { words: gt({ context: "voice call status" })`Reconnecting`, tone: "warning" } as const;
   if (state === "held")
     return { words: gt({ context: "voice call status" })`Paused`, tone: "plain" } as const;
   if (activity === "speaking")
@@ -73,14 +76,20 @@ export function useCallStatus(active: ActiveCall) {
 
 const subscribeNever = () => () => undefined;
 
-function WorkingTime(props: ActiveCall) {
-  const m = useMessages();
-  const since = useMobileLiveVoiceWorkingSince(props);
+/** Undefined where the server does not tell. */
+function useWorkingFor(active: ActiveCall): number | undefined {
+  const since = useMobileLiveVoiceWorkingSince(active);
   const now = useSyncExternalStore(
     useAppActive() && since !== undefined ? secondTick.subscribe : subscribeNever,
     secondTick.getSnapshot,
   );
-  return since === undefined ? null : ` · ${formatWholeSecondsDuration(now - since, m)}`;
+  return since === undefined ? undefined : now - since;
+}
+
+function WorkingTime(props: ActiveCall) {
+  const m = useMessages();
+  const duration = useWorkingFor(props);
+  return duration === undefined ? null : ` · ${formatWholeSecondsDuration(duration, m)}`;
 }
 
 export function CallStatusText(props: {
@@ -110,6 +119,21 @@ export function CallStatusText(props: {
       {"isWorking" in props.status ? <WorkingTime {...props.active} /> : null}
     </AppText>
   );
+}
+
+/** From when on work needs words where there is little room for them. */
+const LONG_WORK_MS = 10_000;
+
+function LongWork(props: Parameters<typeof CallStatusText>[0]) {
+  const duration = useWorkingFor(props.active) ?? 0;
+  return duration < LONG_WORK_MS ? null : <CallStatusText {...props} />;
+}
+
+/** Only what the call's buttons cannot show: a connection that is not there, and work that takes long. */
+export function CallStatusExceptions(props: Parameters<typeof CallStatusText>[0]) {
+  if ("isWorking" in props.status) return <LongWork {...props} />;
+  const { state } = props.active.view;
+  return isCallConnected(props.active) || state === "held" ? null : <CallStatusText {...props} />;
 }
 
 /** Says in every view that the other side hears nothing. */

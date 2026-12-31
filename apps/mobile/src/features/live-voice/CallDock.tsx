@@ -13,12 +13,13 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { useQuietThreadShellSelector } from "../../state/entities";
 import { childThreadApprovalsAtom } from "../../state/threads";
 import { useSoftKeyboardShowing } from "../keyboard/useSoftKeyboardShowing";
-import { CallMeter } from "./CallMeter";
+import { CallLevelFill, CallMeter } from "./CallMeter";
 import { LiveVoiceCaptionsMenu } from "./LiveVoiceCaptions";
 import { areControlsOpenAtom, type CallPlace, setCallPlace, useIsOnTop } from "./callPlace";
 import {
   type ActiveCall,
   callLiveRegion,
+  CallStatusExceptions,
   CallStatusText,
   isCallConnected,
   useCallStatus,
@@ -36,11 +37,17 @@ import {
 } from "./liveVoice";
 
 const STRIP_HEIGHT = 32;
+const MICROPHONE_WIDTH = 18;
 const CONTROL_HEIGHT = 64;
-const RESUME_HEIGHT = 56;
+const RESUME_HEIGHT = 48;
 /** With the slop of its symbols, which ends short of the buttons below, 48 high to the touch. */
 const SWITCHER_HEIGHT = 40;
-const SWITCHER_SLOP = { top: 3, bottom: 11 };
+const SWITCHER_SLOP = { bottom: 11 };
+/**
+ * The handle's touch goes on above the dock, up to the composer's field, which would take the same tap,
+ * and in the Stage only into the edge of the tabs.
+ */
+const HANDLE_SLOP = { chat: { top: 24 }, stage: { top: 8 }, away: { top: 24 } };
 /** As far as a finger moves without meaning to. */
 const SWIPE_DISTANCE = 12;
 
@@ -67,6 +74,9 @@ function useIsChatWaiting(target: ActiveCall["target"]): boolean {
 function WaitingDot({ className }: { readonly className?: string }) {
   return <View className={cn("h-2 w-2 rounded-full bg-warning-foreground", className)} />;
 }
+
+/** From the lowest buttons to above the switcher, whose symbols a menu leaves in view. */
+const MENU_CLEARANCE = SWITCHER_HEIGHT + 12;
 
 /** For what is there but cannot be used now. Its symbol has the full colour below this. */
 const DIMMED = { opacity: 0.4 };
@@ -96,35 +106,90 @@ function ResumeButton({ active }: { readonly active: ActiveCall }) {
         .filter((part) => part !== null)
         .join(". ")}
       accessibilityLiveRegion="polite"
-      className="min-w-0 flex-1 flex-row items-center justify-center gap-3 rounded-full bg-foreground px-5 py-1.5 active:opacity-70"
+      className="min-w-0 flex-1 flex-row items-center justify-center gap-2.5 rounded-full bg-foreground/8 px-5 py-1 active:opacity-70"
       style={{ minHeight: RESUME_HEIGHT }}
       onPress={() => void active.call.resume()}
     >
-      <SymbolView name="play.fill" size={22} tintColorClassName="accent-screen" type="monochrome" />
+      <SymbolView name="play.fill" size={16} tintColorClassName="accent-icon" type="monochrome" />
       <View className="min-w-0 shrink">
-        <AppText className="text-base font-t3-semibold text-screen" numberOfLines={1}>
+        <AppText className="text-sm font-t3-semibold" numberOfLines={1}>
           {gt({ context: "resume a held call" })`Resume`}
         </AppText>
-        <AppText className="text-xs text-screen/80" numberOfLines={3}>
+        <AppText className="text-xs text-foreground-muted" numberOfLines={3}>
           {reason}
         </AppText>
       </View>
       {isMuted ? (
-        <SymbolView
-          name="mic.slash"
-          size={18}
-          tintColorClassName="accent-screen"
-          type="monochrome"
-        />
+        <SymbolView name="mic.slash" size={16} tintColorClassName="accent-icon" type="monochrome" />
       ) : null}
     </Pressable>
   );
 }
 
-/** The microphone's state and what is going on, in one line that opens the call's controls. */
+/**
+ * The upper edge of the open controls, as high in every view. Where they can be put away it has the
+ * handle for that, and beside it the few words that cannot wait, which so move nothing.
+ */
+function DockEdge(props: {
+  readonly active: ActiveCall;
+  /** Null in the Call view, which has the words itself and always has the controls. */
+  readonly place: Exclude<DockPlace, "call"> | null;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const { active, place, onClose } = props;
+  const status = useCallStatus(active);
+  return (
+    <View className="w-full max-w-[448px] self-center">
+      <AppText
+        accessibilityElementsHidden
+        importantForAccessibility="no"
+        className="text-xs opacity-0"
+        numberOfLines={1}
+      >
+        {" "}
+      </AppText>
+      {place === null ? null : (
+        <>
+          <View
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            className="absolute inset-y-0 left-0 right-1/2 mr-9 justify-center pl-7"
+          >
+            <CallStatusExceptions active={active} status={status} className="text-xs" />
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={[
+              gt`Call controls`,
+              active.view.microphoneMuted ? gt({ context: "microphone state" })`Muted` : null,
+              status.words,
+            ]
+              .filter((part) => part !== null)
+              .join(". ")}
+            accessibilityState={{ expanded: true }}
+            accessibilityLiveRegion={callLiveRegion(active)}
+            accessibilityActions={[{ name: "activate", label: gt`Put away` }]}
+            onAccessibilityAction={onClose}
+            className="absolute inset-y-0 left-1/2 -ml-9 w-18 items-center justify-center active:opacity-50"
+            hitSlop={HANDLE_SLOP[place]}
+            onPress={onClose}
+          >
+            <View className="h-1 w-9 rounded-full bg-foreground/30" />
+          </Pressable>
+        </>
+      )}
+    </View>
+  );
+}
+
+/**
+ * The microphone's state and what is going on, in one line that opens the call's controls. It is
+ * there while they are put away.
+ */
 function CallStrip(props: {
   readonly active: ActiveCall;
-  readonly isOpen: boolean;
   /** Chat shows the card that asks. The other pages hide it. */
   readonly isChat?: boolean;
   readonly paddingBottom?: number;
@@ -147,14 +212,14 @@ function CallStrip(props: {
     ]
       .filter((part) => part !== null)
       .join(". "),
-    accessibilityState: { expanded: props.isOpen },
+    accessibilityState: { expanded: false },
     onPress: props.onPress,
   } as const;
   const chevron = (
     <>
       {isWaiting ? <WaitingDot /> : null}
       <SymbolView
-        name={props.isOpen ? "chevron.down" : "chevron.up"}
+        name="chevron.up"
         size={18}
         tintColorClassName="accent-icon-muted"
         type="monochrome"
@@ -186,7 +251,7 @@ function CallStrip(props: {
     );
   const isMuted = view.microphoneMuted;
   const microphone = isMuted ? (
-    <View className="rounded-full bg-foreground px-2 py-0.5">
+    <View className="items-center rounded-full bg-foreground py-0.5" style={{ width: 32 }}>
       <SymbolView name="mic.slash" size={16} tintColorClassName="accent-screen" type="monochrome" />
     </View>
   ) : (
@@ -223,10 +288,14 @@ function CallStrip(props: {
         {...measured}
       >
         {isConnected ? (
-          // Either side of the middle, so that nothing moves when the word on the right changes.
+          // The word that is there most is laid out unseen, which puts the microphone, the level and
+          // it in the middle. What is said instead begins where it does, so that nothing else moves.
           <>
-            <View className="min-w-0 flex-1 flex-row items-center justify-end gap-2">
-              {microphone}
+            <View className="flex-1" />
+            <View className="flex-row items-center gap-2">
+              <View className="items-end" style={{ width: MICROPHONE_WIDTH }}>
+                {microphone}
+              </View>
               <CallMeter
                 key={isMuted ? "muted" : "live"}
                 call={active.call}
@@ -234,7 +303,17 @@ function CallStrip(props: {
                 size="strip"
               />
             </View>
-            <View className="min-w-0 flex-1 flex-row items-center pr-8">{words}</View>
+            <View className="min-w-0 grow justify-center">
+              <AppText
+                accessibilityElementsHidden
+                importantForAccessibility="no"
+                className="self-start text-sm font-t3-medium opacity-0"
+                numberOfLines={1}
+              >
+                {gt({ context: "voice call status" })`Listening`}
+              </AppText>
+              <View className="absolute inset-0 flex-row items-center pr-8">{words}</View>
+            </View>
           </>
         ) : (
           <View className="min-w-0 shrink flex-row items-center gap-2 px-8">
@@ -253,34 +332,38 @@ interface PillLook {
   readonly label: string;
   /** Lights up while something is switched off that is on without it. */
   readonly isLit?: boolean;
+  /** Has the colour of speech while the call hears or talks. */
+  readonly isLive?: boolean;
   readonly isEnd?: boolean;
+  /** Behind the symbol and the label. */
+  readonly fill?: ReactNode;
 }
 
+const PILL_COLORS = {
+  end: { pill: "bg-red-600", icon: "accent-white", label: "text-white" },
+  lit: { pill: "bg-foreground", icon: "accent-screen", label: "text-screen" },
+  live: { pill: "bg-primary/15", icon: "accent-primary-text", label: "text-foreground" },
+  plain: { pill: "bg-foreground/8", icon: "accent-icon", label: "text-foreground" },
+};
+
 function PillFace(props: PillLook) {
+  const colors =
+    PILL_COLORS[props.isEnd ? "end" : props.isLit ? "lit" : props.isLive ? "live" : "plain"];
   return (
     <View
       className={cn(
-        "items-center justify-center gap-1 rounded-full px-3 py-1.5",
-        props.isEnd ? "bg-red-600" : props.isLit ? "bg-foreground" : "bg-foreground/8",
+        "items-center justify-center gap-1 overflow-hidden rounded-full px-3 py-1.5",
+        colors.pill,
       )}
       style={{ minHeight: CONTROL_HEIGHT }}
     >
-      <SymbolView
-        name={props.icon}
-        size={24}
-        tintColorClassName={
-          props.isEnd ? "accent-white" : props.isLit ? "accent-screen" : "accent-icon"
-        }
-        type="monochrome"
-      />
+      {props.fill}
+      <SymbolView name={props.icon} size={24} tintColorClassName={colors.icon} type="monochrome" />
       <AppText
         adjustsFontSizeToFit
         minimumFontScale={0.5}
         numberOfLines={1}
-        className={cn(
-          "text-center text-xs font-t3-medium",
-          props.isEnd ? "text-white" : props.isLit ? "text-screen" : "text-foreground",
-        )}
+        className={cn("text-center text-xs font-t3-medium", colors.label)}
       >
         {props.label}
       </AppText>
@@ -290,21 +373,24 @@ function PillFace(props: PillLook) {
 
 function CallPill({
   accessibilityLabel,
+  accessibilityHint,
   checked,
   disabled = false,
   onPress,
   ...look
 }: PillLook & {
   readonly accessibilityLabel: string;
+  readonly accessibilityHint?: string;
   readonly disabled?: boolean;
   /** For a switch, whether what it is named after is on. */
   readonly checked?: boolean;
-  readonly onPress: () => void;
+  readonly onPress?: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole={checked === undefined ? "button" : "switch"}
       accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
       accessibilityState={{
         disabled,
         ...(checked === undefined ? {} : { checked }),
@@ -384,44 +470,87 @@ function PlaceSwitcher(props: {
   );
 }
 
-/** Each control keeps its place. One that cannot be used now is dimmed there. */
-function CallControls({ active }: { readonly active: ActiveCall }) {
+/**
+ * Mute itself shows that the call hears the user or talks, and how loud the microphone is. Apart from
+ * the other controls, so that only it follows the turns of the call.
+ */
+function MuteButton({ active }: { readonly active: ActiveCall }) {
   const gt = useGT();
-  const { call, view } = active;
+  const { call, target, view } = active;
+  const status = useCallStatus(active);
+  const isMuted = view.microphoneMuted;
+  const isHearing = isCallConnected(active) && !isMuted;
+  const isLive = isHearing && !("isWorking" in status);
+  return (
+    <CallPill
+      icon={isMuted ? "mic.slash" : "mic"}
+      label={
+        isMuted
+          ? gt({ context: "turn the microphone of a call back on" })`Unmute`
+          : gt({ context: "turn off the microphone of a call" })`Mute`
+      }
+      accessibilityLabel={gt`Microphone`}
+      checked={!isMuted && view.state !== "held"}
+      isLit={isMuted}
+      isLive={isLive}
+      fill={
+        isHearing ? (
+          <CallLevelFill
+            call={call}
+            target={target}
+            className={isLive ? "bg-primary/25" : "bg-foreground/12"}
+          />
+        ) : null
+      }
+      disabled={!canMuteMicrophone(view) || view.state === "held" || view.state === "stopping"}
+      onPress={() => call.setMicrophoneMuted(!isMuted)}
+    />
+  );
+}
+
+/** Each control keeps its place. One that cannot be used now is dimmed there. */
+function CallControls({
+  active,
+  place,
+}: {
+  readonly active: ActiveCall;
+  readonly place: DockPlace;
+}) {
+  const gt = useGT();
+  const { view } = active;
   const captions = useLiveVoiceCaptionsSize();
   const isStreaming = isStreamingCall(view);
   const areRepliesMuted = useLiveVoiceRepliesMuted() && isStreaming;
-  const isHeld = view.state === "held";
-  const isLeaving = view.state === "stopping";
+  const captionsLook = {
+    icon: captions === "off" ? "captions.off" : "captions.bubble",
+    label: gt`Captions`,
+    isLit: captions === "off",
+  } as const;
   return (
     <View className="flex-row gap-2">
-      <CallPill
-        icon={view.microphoneMuted ? "mic.slash" : "mic"}
-        label={
-          view.microphoneMuted
-            ? gt({ context: "turn the microphone of a call back on" })`Unmute`
-            : gt({ context: "turn off the microphone of a call" })`Mute`
-        }
-        accessibilityLabel={gt`Microphone`}
-        checked={!view.microphoneMuted && !isHeld}
-        isLit={view.microphoneMuted}
-        disabled={!canMuteMicrophone(view) || isHeld || isLeaving}
-        onPress={() => call.setMicrophoneMuted(!view.microphoneMuted)}
-      />
-      <LiveVoiceCaptionsMenu className="flex-1 rounded-full active:opacity-70">
-        <PillFace
-          icon={captions === "off" ? "captions.off" : "captions.bubble"}
-          label={gt`Captions`}
-          isLit={captions === "off"}
+      <MuteButton active={active} />
+      {place === "call" || place === "stage" ? (
+        <LiveVoiceCaptionsMenu
+          className="flex-1 rounded-full active:opacity-70"
+          clearAbove={MENU_CLEARANCE}
+        >
+          <PillFace {...captionsLook} />
+        </LiveVoiceCaptionsMenu>
+      ) : (
+        <CallPill
+          {...captionsLook}
+          accessibilityLabel={captionsLook.label}
+          accessibilityHint={gt`Only the call and the Stage show captions`}
+          disabled
         />
-      </LiveVoiceCaptionsMenu>
+      )}
       <CallPill
         icon={areRepliesMuted ? "speaker.slash" : "speaker.wave.2"}
         label={gt({ context: "the voice of a call's replies" })`Replies`}
         accessibilityLabel={gt`Mute replies`}
         checked={areRepliesMuted}
         isLit={areRepliesMuted}
-        disabled={!isStreaming || isLeaving}
+        disabled={!isStreaming || view.state === "stopping"}
         onPress={() => setLiveVoiceRepliesMuted(!areRepliesMuted)}
       />
       <CallPill
@@ -470,35 +599,41 @@ export function CallDock(props: {
     <KeyboardStickyView offset={{ closed: 0, opened: bottomInset }}>
       <GestureDetector gesture={swipe(setOpen)}>
         <View collapsable={false} className="border-t border-header-border bg-header">
-          {place === "call" ? (
-            <View className="w-full max-w-[448px] flex-row self-center px-4 py-1.5">
-              {active.view.state === "held" ? <ResumeButton active={active} /> : null}
-            </View>
+          {isOpen ? (
+            // Without an animation, as one that never ran has left End invisible.
+            <>
+              <DockEdge
+                active={active}
+                place={place === "call" ? null : place}
+                onClose={() => setOpen(false)}
+              />
+              <View
+                className="w-full max-w-[448px] gap-3 self-center px-4"
+                style={{ paddingBottom: bottomInset + 8 }}
+              >
+                {active.view.state === "held" ? (
+                  <View className="flex-row">
+                    <ResumeButton active={active} />
+                  </View>
+                ) : null}
+                <PlaceSwitcher
+                  target={active.target}
+                  place={place}
+                  hasStage={props.hasStage}
+                  onSelect={goTo}
+                />
+                <CallControls active={active} place={place} />
+              </View>
+            </>
           ) : (
             <CallStrip
               active={active}
-              isOpen={isOpen}
               isChat={place === "chat"}
-              {...(isOpen ? {} : { paddingBottom: bottomInset })}
+              paddingBottom={bottomInset}
               onHeight={props.onStripHeight}
-              onPress={() => setOpen(!isOpen)}
+              onPress={() => setOpen(true)}
             />
           )}
-          {isOpen ? (
-            // Without an animation, as one that never ran has left End invisible.
-            <View
-              className="w-full max-w-[448px] gap-3 self-center px-4"
-              style={{ paddingBottom: bottomInset + 8 }}
-            >
-              <PlaceSwitcher
-                target={active.target}
-                place={place}
-                hasStage={props.hasStage}
-                onSelect={goTo}
-              />
-              <CallControls active={active} />
-            </View>
-          ) : null}
         </View>
       </GestureDetector>
     </KeyboardStickyView>
@@ -525,7 +660,7 @@ export function TabBarCallStrip(): ReactNode {
   return (
     <GestureDetector gesture={swipe(setOpenAway)}>
       <View collapsable={false} className="border-t border-header-border">
-        <CallStrip active={active} isOpen={false} onPress={() => setOpenAway(true)} />
+        <CallStrip active={active} onPress={() => setOpenAway(true)} />
       </View>
     </GestureDetector>
   );

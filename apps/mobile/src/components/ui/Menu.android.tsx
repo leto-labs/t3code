@@ -42,6 +42,8 @@ export function Menu(props: MenuProps) {
     <AndroidAnchoredMenu
       actions={props.actions}
       accessibilityLabel={props.accessibilityLabel}
+      clearAbove={props.clearAbove}
+      isRaised={props.isRaised}
       className={props.className}
       title={props.title}
       style={props.style}

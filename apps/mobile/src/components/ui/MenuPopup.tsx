@@ -15,6 +15,7 @@ export interface MenuPopupProps {
   readonly onBack: () => void;
   readonly onClose: () => void;
   readonly inline?: boolean;
+  readonly isRaised?: boolean | undefined;
 }
 
 export function MenuPopup(_props: MenuPopupProps) {

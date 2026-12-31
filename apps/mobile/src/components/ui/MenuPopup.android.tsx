@@ -153,7 +153,9 @@ export function MenuPopupItems(
 }
 
 export function MenuPopup(props: MenuPopupProps) {
-  const { themeVariables: colors } = useAppearancePreferences();
+  const { themeAppearance, themeVariables: colors } = useAppearancePreferences();
+  // A shadow does the same in a light theme.
+  const isLifted = props.isRaised && themeAppearance === "dark";
   const items = <MenuPopupItems {...props} />;
   if (props.inline) {
     return (
@@ -177,7 +179,11 @@ export function MenuPopup(props: MenuPopupProps) {
         height: props.anchor.height,
       }}
     >
-      <DropdownMenu expanded onDismissRequest={props.onClose} color={colors["--color-card-alt"]}>
+      <DropdownMenu
+        expanded
+        onDismissRequest={props.onClose}
+        color={colors[isLifted ? "--color-grouped-card" : "--color-card-alt"]}
+      >
         <DropdownMenu.Trigger>
           <Box modifiers={[size(props.anchor.width, props.anchor.height)]} />
         </DropdownMenu.Trigger>

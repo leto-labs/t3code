@@ -84,9 +84,11 @@ const SYMBOLS = { off: "captions.off", normal: "letter.small", large: "letter.la
 export function LiveVoiceCaptionsMenu({
   children,
   className,
+  clearAbove,
 }: {
   readonly children: ReactNode;
-  readonly className?: string;
+  readonly className: string;
+  readonly clearAbove: number;
 }) {
   const gt = useGT();
   const size = useLiveVoiceCaptionsSize();
@@ -99,7 +101,9 @@ export function LiveVoiceCaptionsMenu({
     <Menu
       accessible
       accessibilityRole="button"
-      {...(className === undefined ? {} : { className })}
+      className={className}
+      clearAbove={clearAbove}
+      isRaised
       accessibilityLabel={`${gt`Captions`}, ${labels[size]}`}
       title={gt`Captions`}
       actions={LIVE_VOICE_CAPTIONS_SIZES.map((id) => ({
