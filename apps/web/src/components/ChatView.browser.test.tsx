@@ -1723,7 +1723,17 @@ it("has the composer in view while a queued message is edited in it", async () =
 
 it("keeps End call on the screen over suggestions and a tall draft in a low window", async () => {
   const thread = threadWithHistory("thread-voice-low", 1);
-  using _environment = installFakeEnvironment([thread]);
+  // Too long for a row in any font, as only what a row cuts off gets a tooltip.
+  const description = "What this skill is for. ".repeat(10).trim();
+  const skills = Array.from({ length: 10 }, (_, index) => ({
+    name: `skill-${index}`,
+    description,
+    path: `/skills/${index}/SKILL.md`,
+    enabled: true,
+  }));
+  using _environment = installFakeEnvironment([thread], {
+    providers: [{ ...CODEX_PROVIDER, skills }],
+  });
   using call = fakeLiveVoiceCall(thread.id);
   using stop = vi.spyOn(liveVoiceCalls, "stop").mockResolvedValue(undefined);
   using _styles = applyAppStyles();
@@ -1732,7 +1742,7 @@ it("keeps End call on the screen over suggestions and a tall draft in a low wind
   await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   await call.show({});
   await userEvent.click(screen.getByRole("button", { name: "Expand composer" }));
-  await userEvent.keyboard("/");
+  await userEvent.keyboard("$");
   const list = page.getByRole("listbox");
   // The list, and the pill on it, are outside of the app's own element.
   const end = page.getByRole("button", { name: "End call" });
@@ -1748,7 +1758,8 @@ it("keeps End call on the screen over suggestions and a tall draft in a low wind
   expect(isInReach()).toBeLessThanOrEqual(list.element().getBoundingClientRect().top);
   // What a row cuts off shows above the pill, or not at all where there is no room.
   const tooltip = () => document.querySelector('[data-slot="tooltip-popup"]');
-  const isShown = () => tooltip()?.checkVisibility({ visibilityProperty: true }) ?? false;
+  // Throws until the tooltip is there, so that hidden is never only not drawn yet.
+  const isShown = () => tooltip()!.checkVisibility({ visibilityProperty: true });
   await vi.waitFor(() => expect(isShown()).toBe(false));
   await page.viewport(400, 800);
   await vi.waitFor(() => {
