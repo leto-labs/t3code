@@ -46,7 +46,7 @@ The **Model** line downloads the selected model. To pick another, open **Advance
 
 ## Improve recognition and cleanup
 
-- **Language & translation**: Pick a language or **Auto** (plus **Translate to English** where supported).
+- **Language & translation**: Pick a language or **Auto** (plus **Translate to English** where supported). On mobile, **Settings → Voice → Spoken language** does this for dictation on an environment. Dictation on the device itself uses the device’s language.
 - **Personal & project dictionaries**: Add custom terms and common misspelling aliases in **Settings → Voice** (device-level) or scoped to a project/environment under **Advanced → Dictionary** (up to 100 combined entries; project entries take priority).
 - **Silence filtering & filler removal**: Skip silence (on by default) and strip hesitation words.
 - **Transcript cleanup** (off by default): Sends the finished transcript and surrounding draft text (never audio) to your [text generation model](./text-generation.md) (or a dedicated **Cleanup model**) to fix punctuation, numbers, and spoken self-corrections (optionally using a custom **Correction cue** like "scratch that"). Press **Skip** during cleanup to insert raw text.

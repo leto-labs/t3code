@@ -309,6 +309,23 @@ The server MUST send streaming call audio at most about ten seconds ahead of est
 - **AND** the call never changes providers on failure or after a settings change
 - **AND** rejoining starts a call with the provider selected at the time of rejoin
 
+### Requirement: the language the user speaks
+
+A Streaming call MUST be told the language that the user chose on that device, from web, desktop and
+Android, and nothing while that is Automatic, the default. The same choice MUST apply to dictation through an
+environment. The call keeps its language until it ends. Android settings MUST say to choose one for a single
+language and Automatic for mixing them, and that Codex Live does not use it.
+
+#### Scenario: a language is chosen on the phone
+
+- **WHEN** the user picks Turkish and starts a Streaming call
+- **THEN** the call's start names Turkish, and the speech recogniser gets it
+
+#### Scenario: nothing was chosen
+
+- **WHEN** a call starts on a device whose language is Automatic
+- **THEN** its start names no language, and the speech recogniser detects it
+
 ### Requirement: the account's voice
 
 Codex speaks with the voice saved in the ChatGPT settings of the account a call runs on, and

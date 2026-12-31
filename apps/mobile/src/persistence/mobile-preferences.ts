@@ -5,6 +5,7 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import { ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import { type SidebarProjectGroupingMode, ToolCallVisibility } from "@t3tools/contracts/settings";
+import { SpeechLanguage } from "@t3tools/contracts/speech";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -39,6 +40,7 @@ const PREFERENCES_FALLBACK_KEY = "t3code.preferences.fallback";
 const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 export { PullRequestListControls, PullRequestSavedView };
+const isSpeechLanguage = Schema.is(SpeechLanguage);
 const isThreadSwipePreferences = Schema.is(ThreadSwipePreferences);
 const isPullRequestSavedView = Schema.is(PullRequestSavedView);
 
@@ -184,6 +186,8 @@ export interface Preferences {
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
   readonly dictationEnabled?: boolean;
+  /** What the user speaks on calls and dictates in, as a language code. Unset means automatic. */
+  readonly speechLanguage?: string;
   readonly liveVoiceRepliesMuted?: boolean;
   /** Unset means normal. */
   readonly liveVoiceCaptionsSize?: "off" | "normal" | "large";
@@ -313,6 +317,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     dictationEnabled?: boolean;
+    speechLanguage?: string;
     liveVoiceRepliesMuted?: boolean;
     liveVoiceCaptionsSize?: "off" | "normal" | "large";
     rawAudioEnabled?: boolean;
@@ -496,6 +501,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.resizeImageAttachments = parsed.resizeImageAttachments;
   }
   if (typeof parsed.language === "string") preferences.language = parsed.language;
+  if (isSpeechLanguage(parsed.speechLanguage)) {
+    preferences.speechLanguage = parsed.speechLanguage;
+  }
   if (typeof parsed.liveVoiceRepliesMuted === "boolean") {
     preferences.liveVoiceRepliesMuted = parsed.liveVoiceRepliesMuted;
   }

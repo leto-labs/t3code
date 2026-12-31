@@ -1,16 +1,12 @@
 import type { EnvironmentSpeechStatus } from "@t3tools/contracts/speech";
-import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
+import {
+  compareLanguageLabels,
+  speechLanguageLabel,
+} from "@t3tools/client-runtime/speech-model-search";
 import { effectiveSpeechLanguage } from "@t3tools/shared/speech";
 import { useGT, useLocale } from "gt-react";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-
-export function compareLanguageLabels(left: string, right: string, locale: string): number {
-  return speechLanguageLabel(left, locale).localeCompare(
-    speechLanguageLabel(right, locale),
-    locale,
-  );
-}
 
 type ModelLanguages = Pick<
   Extract<EnvironmentSpeechStatus, { supported: true }>,

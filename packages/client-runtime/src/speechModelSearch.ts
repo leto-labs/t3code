@@ -14,6 +14,17 @@ export function speechLanguageLabel(code: string, locale: string): string {
   return names.of(code) ?? code.toUpperCase();
 }
 
+const collators = new Map<string, Intl.Collator>();
+
+export function compareLanguageLabels(left: string, right: string, locale: string): number {
+  let collator = collators.get(locale);
+  if (!collator) {
+    collator = new Intl.Collator(locale);
+    collators.set(locale, collator);
+  }
+  return collator.compare(speechLanguageLabel(left, locale), speechLanguageLabel(right, locale));
+}
+
 export function speechModelMatchesSearch(
   model: Pick<EnvironmentSpeechModel, "name" | "description" | "languages">,
   search: string,

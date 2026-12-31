@@ -59,6 +59,7 @@ import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../sta
 import { serverEnvironment } from "../../state/server";
 import { environmentSession } from "../../state/session";
 import { useThreadStructureValue } from "../../state/use-thread-detail";
+import { spokenLanguageAtom } from "../voice-input/spokenLanguage";
 import { runSpeech } from "../voice-input/voiceDestination";
 import { createVoiceRecordingPermission } from "../voice-input/voiceRecordingPermission";
 import { beginCallPlace } from "./callPlace";
@@ -357,6 +358,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
             openDevices: () => {
               const lifecycle = new AbortController();
               return {
+                speechLanguage: appAtomRegistry.get(spokenLanguageAtom),
                 microphone: platform.acquireMedia(lifecycle.signal),
                 createAudio: (id, events, onFailed) => {
                   const call = leg;

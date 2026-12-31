@@ -1,7 +1,13 @@
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { decodeSpeechUpload } from "@t3tools/shared/speech";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { mobilePreferencesAtom } from "../../state/preferences";
+import { endCall, startCall } from "../live-voice/liveVoice";
 import { chooseVoiceDestination, voiceGrantAtom, voiceRouteAtom } from "./voiceDestination";
 import { readVoiceGrant } from "./voiceGrantStorage";
 
@@ -14,7 +20,20 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn<typeof fetch>(),
 }));
 vi.mock("expo", () => ({
-  requireOptionalNativeModule: () => ({ decodeRecording: async () => new Uint8Array([0, 0]) }),
+  requireOptionalNativeModule: () => ({
+    decodeRecording: async () => new Uint8Array([0, 0]),
+    addListener: () => ({ remove() {} }),
+    start: async () => {},
+    startStreaming: async () => {},
+    dropReplies() {},
+    setRepliesPaused() {},
+    setRepliesMuted() {},
+    setRepliesVolume() {},
+    setMicrophoneSilent() {},
+    getHeardFrame: () => 0,
+    setReady: async () => {},
+    stop: async () => {},
+  }),
 }));
 vi.mock("expo/fetch", () => ({ fetch: mocks.fetch }));
 vi.mock("expo-file-system", () => ({
@@ -40,7 +59,12 @@ vi.mock("../../lib/protectedData", () => ({ whenProtectedDataAvailable: async ()
 vi.mock("../../connection/runtime", async () => ({
   connectionAtomRuntime: Atom.runtime((await import("effect/http")).FetchHttpClient.layer),
 }));
+vi.mock("../../state/preferences", () => ({
+  mobilePreferencesAtom: Atom.make(AsyncResult.success({})),
+  saveMobilePreferences: {},
+}));
 vi.mock("../../state/presentation", () => ({
+  connectedEnvironmentIdsAtom: Atom.make([]),
   environmentPresentations: {
     presentationAtom: Atom.family((id: string) => {
       mocks.probe(id);
@@ -73,6 +97,51 @@ vi.mock("../../state/session", async () => {
     sessionHasScope: () => true,
   };
 });
+
+vi.mock("react-native", () => ({
+  AppRegistry: { registerHeadlessTask: () => {} },
+  AppState: { currentState: "active" },
+  PermissionsAndroid: {},
+  Platform: { OS: "android", Version: 31 },
+}));
+vi.mock("expo-updates", () => ({ isEnabled: true }));
+vi.mock("../../components/ui/Dialog", () => ({ alert: () => {} }));
+vi.mock("../../connection/catalog", () => ({
+  environmentCatalog: { catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }) },
+}));
+vi.mock("../../lib/audioSession", () => ({
+  acquireAudioSession: () => 1,
+  activateLiveVoiceAudioSession: async (_session: number, start: () => Promise<void>) => {
+    await start();
+    return true;
+  },
+  releaseAudioSession: async () => {},
+}));
+vi.mock("../../persistence/imperative", () => ({ loadPreferences: async () => ({}) }));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: {
+    configValueAtom: Atom.family(() =>
+      Atom.make({
+        environment: { capabilities: { streamingVoice: true } },
+        settings: { ...DEFAULT_SERVER_SETTINGS, liveVoiceEngine: "streaming" },
+      }),
+    ),
+  },
+}));
+vi.mock("../../state/use-composer-drafts", () => ({}));
+vi.mock("../../state/use-thread-detail", () => ({}));
+vi.mock("./voiceRecordingPermission", () => ({
+  createVoiceRecordingPermission: () => ({
+    requestPermission: async () => ({ granted: true }),
+    dispose() {},
+  }),
+}));
+vi.mock("../live-voice/callPlace", () => ({ beginCallPlace: () => {} }));
+
+const sentLanguage = async () =>
+  decodeSpeechUpload(
+    new Uint8Array(await new Response(mocks.fetch.mock.lastCall![1]!.body).arrayBuffer()),
+  ).options.speechLanguage;
 
 it.each(["secure store", "marker"])(
   "revokes across restarts when writing the %s fails",
@@ -183,6 +252,7 @@ it("keeps local as the default and never reuses consent for an offline or resele
       .mockResolvedValueOnce(Response.json({ text: "cloud" }));
     const next = await appAtomRegistry.get(voiceRouteAtom)!.transcriber!.prepare(options);
     await expect(next.transcribe("file:///voice.m4a", options)).resolves.toBe("cloud");
+    expect(await sentLanguage()).toBe("auto");
     mocks.fetch.mockResolvedValueOnce(
       Response.json(
         {
@@ -217,6 +287,18 @@ it("keeps local as the default and never reuses consent for an offline or resele
     const upload = new URL(String(mocks.fetch.mock.lastCall![0]));
     expect(upload.pathname).toBe("/api/voice/cloud/openrouter/transcribe");
     expect(upload.searchParams.get("model")).toBe("acme/transcribe-1");
+    // The same choice as for calls.
+    appAtomRegistry.set(
+      mobilePreferencesAtom as never,
+      AsyncResult.success({ speechLanguage: "tr" }) as never,
+    );
+    mocks.fetch
+      .mockResolvedValueOnce(Response.json({ openai: true, xai: true, openrouter: true }))
+      .mockResolvedValueOnce(Response.json({ text: "merhaba" }));
+    const turkish = await appAtomRegistry.get(voiceRouteAtom)!.transcriber!.prepare(options);
+    await expect(turkish.transcribe("file:///voice.m4a", options)).resolves.toBe("merhaba");
+    expect(turkish.locale).toBe("tr");
+    expect(await sentLanguage()).toBe("tr");
     const failWrite = () => {
       throw new Error("Device storage is unavailable");
     };
@@ -228,5 +310,54 @@ it("keeps local as the default and never reuses consent for an offline or resele
   } finally {
     unmount();
     appAtomRegistry.reset();
+  }
+});
+
+it.each([
+  ["a chosen language", { speechLanguage: "tr" }, { speechLanguage: "tr" }],
+  ["Automatic", { speechLanguage: "auto" }, {}],
+  ["no choice", {}, {}],
+])("starts a call with %s", async (_, preferences, expected) => {
+  appAtomRegistry.set(mobilePreferencesAtom as never, AsyncResult.success(preferences) as never);
+  const sent = Promise.withResolvers<Record<string, unknown>>();
+  class FakeSocket extends EventTarget {
+    readyState = 1;
+    constructor() {
+      super();
+      setTimeout(() => this.dispatchEvent(new Event("open")));
+    }
+    send(frame: string) {
+      const command = JSON.parse(frame);
+      if (command.type === "start") sent.resolve(command);
+      if (command.type === "stop")
+        this.dispatchEvent(new MessageEvent("message", { data: '{"type":"closed"}' }));
+    }
+    close() {
+      this.dispatchEvent(new Event("close"));
+    }
+  }
+  vi.stubGlobal("WebSocket", FakeSocket);
+  mocks.fetch.mockResolvedValueOnce(
+    Response.json({ ticket: "ticket", expiresAt: "2099-01-01T00:00:00.000Z" }),
+  );
+  try {
+    void startCall({
+      environmentId: EnvironmentId.make("environment"),
+      threadId: ThreadId.make("thread"),
+      title: "Thread",
+      handoffConfig: {
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      },
+    });
+    const { type, speechLanguage } = await sent.promise;
+    expect({ type, ...(speechLanguage === undefined ? {} : { speechLanguage }) }).toEqual({
+      type: "start",
+      ...expected,
+    });
+  } finally {
+    await endCall();
+    vi.unstubAllGlobals();
   }
 });

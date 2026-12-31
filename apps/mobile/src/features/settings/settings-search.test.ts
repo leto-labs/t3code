@@ -53,6 +53,7 @@ describe("filterSettingsSections", () => {
     { query: "opening threads", expected: [["Interface", ["Chat"]]] },
     { query: "read aloud", expected: [["Interface", ["Voice"]]] },
     { query: "streaming speech", expected: [["Interface", ["Voice"]]] },
+    { query: "spoken language", expected: [["Interface", ["Voice"]]] },
     { query: "elevenlabs", expected: [["Interface", ["Voice"]]] },
     { query: "openai", expected: [["Interface", ["Voice"]]] },
     {

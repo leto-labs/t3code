@@ -1,4 +1,5 @@
 import { ReadAloudSection } from "./ReadAloudSection";
+import { SpokenLanguageSection } from "./SpokenLanguageSection";
 import { VoiceApiKeysSections } from "./VoiceApiKeysSection";
 import { LiveVoiceSettings } from "../live-voice/LiveVoiceSettings";
 import { supportsLiveVoice } from "../live-voice/liveVoice";
@@ -302,6 +303,7 @@ export function SettingsVoiceRouteScreen() {
           />
         </SettingsSection>
         {supportsLiveVoice ? <LiveVoiceSettings environments={environments} /> : null}
+        {supportsLiveVoice || hasEnvironmentVoiceCapture ? <SpokenLanguageSection /> : null}
         <VoiceApiKeysSections environments={environments} />
         <SettingsSection title={gt`Transcribe on`}>
           <ListChoiceRow

@@ -109,6 +109,7 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsVoice: [
     msg("Streaming speech"),
+    msg("Spoken language"),
     msg("Voice API keys"),
     "ElevenLabs",
     "OpenAI",
